@@ -3,7 +3,7 @@
 import React from "react";
 import { Swords, AlertTriangle, Shield, Eye, Plus, Minus, Check, X } from "lucide-react";
 import type { GameState } from "@/types/marvel";
-import type { GameAction } from "@/lib/gameEngine";
+import { countGlobalAmplifyIcons, type GameAction } from "@/lib/gameEngine";
 import type { CardCatalogIndex } from "@/lib/cards";
 import { CardVisual } from "@/components/CardVisual";
 
@@ -27,8 +27,10 @@ export function VillainActivationBanner({
 
   const boostCards = villain.boostCards.filter((bc) => act.boostCardUids.includes(bc.uid));
   const anyFaceDown = boostCards.some((bc) => bc.faceDown);
+  const amplifyPerBoost = countGlobalAmplifyIcons(state, catalog);
   const revealedBoostSum = boostCards.reduce(
-    (sum, bc) => sum + (bc.faceDown ? 0 : catalog.byCode.get(bc.code)?.boost ?? 0),
+    (sum, bc) =>
+      sum + (bc.faceDown ? 0 : (catalog.byCode.get(bc.code)?.boost ?? 0) + amplifyPerBoost),
     0
   );
   const previewTotal = Math.max(0, act.baseValue + revealedBoostSum + act.extraModifier);

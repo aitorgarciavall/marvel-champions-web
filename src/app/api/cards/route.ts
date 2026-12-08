@@ -68,6 +68,7 @@ function slimCard(raw: any): CardData {
     flavor: raw.flavor ?? null,
     double_sided: Boolean(raw.double_sided),
     is_unique: Boolean(raw.is_unique),
+    permanent: Boolean(raw.permanent),
     imagesrc: raw.imagesrc ?? null,
     backimagesrc: raw.backimagesrc ?? null,
     colors: Array.isArray(raw.meta?.colors) ? raw.meta.colors : undefined,

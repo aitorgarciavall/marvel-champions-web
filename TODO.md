@@ -23,35 +23,40 @@ Llistat viu de funcionalitats, regles del joc i millores. Revisa les propostes d
 - [x] **6. Constructor de maços propi (Deckbuilder):** Pantalla completa per crear, editar, validar (40–50 cartes, heroi obligatori, límits de còpies, corba de cost i recursos) i guardar maços personalitzats al navegador, seleccionables directament des del Lobby.
 - [x] **8. Arrossegar i deixar anar (Drag & Drop):** Arrossegar cartes de la Mà a la Zona de Joc (obre pagament/juga) o al Descart, i de la Zona de Joc al Descart.
 - [x] **9. Guardar / reprendre partides:** Botó «Guardar» al tauler (fins a 10 ranures a `localStorage`) i secció «Partides Guardades» a l'inici per reprendre qualsevol partida on la vas deixar.
+- [x] **Barra discreta de fases:** Franja superior plegable que mostra els passos de la Fase dels Jugadors i canvia automàticament als 5 passos oficials de la Fase del Vilà (amb dreceres clicables i marcatge `✓`).
 
 ---
 
 ## Desplegament pendent
-- [ ] **7. Publicar a Vercel** (pujar repositori a GitHub / `npx vercel` / plugin oficial de Vercel) per tenir URL pública i jugar en multijugador des de qualsevol dispositiu.
+- [ ] **7. Publicar a Vercel** (repositori ja publicat a GitHub `aitorgarciavall/marvel-champions-web` — només cal importar-lo a `vercel.com/new` en 2 clics).
 
 ---
 
-## Propostes segons el Reglament Oficial (RRG 1.7) i Expansions *(per revisar i decidir!)*
+## Onada 1 — Motor de Paraules Clau Oficials RRG 1.7 (Blocs A + B) ✅ COMPLETADA
 
 ### A. Paraules clau oficials de combat i encontre (RRG 1.7)
-- [ ] **A1. Patrulla (*Patrol*):** Bloquejar intervenir al Pla Principal mentre tinguis un sequaç amb *Patrulla* enfrontat (igual que *Guàrdia* bloqueja atacar el vilà).
-- [ ] **A2. Represàlia X (*Retaliate X*) + A distància (*Ranged*):** Aplicar automàticament `X` de dany a l'atacant (heroi o aliat) si el vilà o sequaç sobreviu a l'atac, excepte si l'atac té *A distància*.
-- [ ] **A3. Brutalitat (*Overkill*) i Penetrant (*Piercing*) en atacs d'Herois/Aliats:** Si un atac amb *Brutalitat* derrota un sequaç, aplicar automàticament el dany sobrant al Vilà; si té *Penetrant*, retirar *Dur* abans d'aplicar el dany.
-- [ ] **A4. Ferm (*Stalwart*) i Impassible (*Steady*):** Impedir aplicar *Atordit*/*Confús* a personatges *Ferms*, i permetre apilar 2 fitxes d'*Atordit* o *Confús* a personatges *Impassibles* (només anul·len activació en tenir-ne 2).
-- [ ] **A5. Assalt ràpid (*Quickstrike*) i Malvat (*Villainous*):** En revelar un sequaç amb *Assalt ràpid* estant en Heroi, oferir/activar atac immediat; si un sequaç té *Malvat*, repartir-li 1 carta d'Impuls en activar-se.
-- [ ] **A6. Onada (*Surge*), Entorpir X (*Hinder X*), Incitar X (*Incite X*) i Perill (*Peril*):**
-  - *Entorpir X*: afegir `+X` d'amenaça automàticament en entrar el pla secundari.
-  - *Incitar X*: sumar `+X` d'amenaça al Pla Principal en revelar la carta.
-  - *Onada*: botó directe o revelació encadenada d'una carta d'encontre addicional.
-  - *Perill*: etiqueta destacada avisant que cap altre jugador pot ajudar ni parlar mentre es resol.
-- [ ] **A7. Icones globals d'Encontre — Risc (*Hazard* ☢️) i Amplificació (*Amplify*):** Comptar automàticament les icones de *Risc* en joc per repartir cartes d'encontre extra a la fase del vilà, i les d'*Amplificació* per sumar `+1 ★` a cada carta d'Impuls.
+- [x] **A1. Patrulla (*Patrol*):** Bloqueja intervenir al Pla Principal mentre tinguis un sequaç amb *Patrulla* enfrontat (amb etiqueta `🚓 PATRULLA` i bloqueig al selector d'objectius).
+- [x] **A2. Represàlia X (*Retaliate X*) + A distància (*Ranged*):** Aplica automàticament `X` de dany a l'atacant (heroi, aliat, vilà o sequaç) si el defensor sobreviu, ignorat si l'atac té *A distància*.
+- [x] **A3. Brutalitat (*Overkill*) i Penetrant (*Piercing*) en atacs d'Herois/Aliats:** En derrotar un sequaç amb *Brutalitat*, el dany sobrant passa automàticament al Vilà; amb *Penetrant*, retira *Dur* abans d'aplicar el dany.
+- [x] **A4. Ferm (*Stalwart*) i Impassible (*Steady / Tesón*):** Bloqueja *Atordit*/*Confús* en personatges *Ferms*, i permet apilar 2 fitxes (`1/2`, `2/2`) en personatges *Impassibles* (només anul·len activació en tenir-ne 2).
+- [x] **A5. Assalt ràpid (*Quickstrike*) i Malvat (*Villainous / Infame*):** Botó directe *«Resoldre Assalt Ràpid»* en revelar un sequaç amb *Assalt ràpid* estant en Heroi; els sequaços *Infames* roben i apliquen 1 carta d'Impuls en activar-se.
+- [x] **A6. Onada (*Surge*), Entorpir X (*Hinder / Complicación X*), Incitar X (*Incite X*) i Perill (*Peril*):**
+  - *Entorpir X* (incloent `× jugador`): suma `+X` d'amenaça automàticament en entrar el pla secundari.
+  - *Incitar X*: suma `+X` d'amenaça al Pla Principal en revelar la carta.
+  - *Onada*: botó directe *«Revelar carta d'Onada»* dins del modal de carta revelada.
+  - *Perill*: avís vermell destacat de carta aïllada sense ajuda d'altres jugadors.
+- [x] **A7. Icones globals d'Encontre — Risc (*Hazard* ☢️) i Amplificació (*Amplify*):** Les icones de *Risc* reparteixen automàticament cartes d'encontre extra al Pas 3 (en ordre des del 1r Jugador), i les d'*Amplificació* sumen `+1 ★` a cada carta d'Impuls (amb micro-etiquetes visibles només quan són en joc).
 
 ### B. Paraules clau i zones de cartes de jugador (RRG 1.7)
-- [ ] **B1. Usos X (*Uses*):** Posar automàticament `X` comptadors en entrar en joc una millora/suport amb *Usos X*, i descartar-la automàticament quan l'últim comptador arriba a 0.
-- [ ] **B2. Restringida (*Restricted*):** Comptador de millores *Restringides* en joc (límit màxim de 2 per jugador, amb avís/descart si en jugues una tercera).
-- [ ] **B3. Zona de Victòria (*Victory X*):** Pila separada per a cartes derrotades amb *Victòria X* (no tornen al descart ni es barregen mai) + comptador de punts de victòria.
-- [ ] **B4. Permanent i Preparació (*Setup*):** Col·locar automàticament en joc les cartes *Permanent* / *Setup* en començar la partida (sense passar per la mà ni el maço) i bloquejar-ne el descart accidental.
-- [ ] **B5. Aliança (*Team-Up*):** Comprovar que tots dos personatges indicats a la carta d'*Aliança* siguin en joc abans de permetre jugar-la.
+- [x] **B1. Usos X (*Uses*):** Entra automàticament amb `X` comptadors (i *Duresa* automàtica en aliats), i es descarta sola en arribar a `0` usos.
+- [x] **B2. Restringida (*Restricted*):** Comptador discret `🔒 Restringides: X/2` (només visible si en tens alguna en joc) amb avís en superar el límit de 2.
+- [x] **B3. Zona de Victòria (*Victory X*):** Pila separada `🏆 Victòria` (només visible quan hi ha cartes) on van automàticament els sequaços i plans secundaris derrotats amb *Victòria X*.
+- [x] **B4. Permanent i Preparació (*Setup*):** Les cartes *Permanent* i *Inicio/Setup* comencen directament en joc al principi de la partida, i les *Permanent* tenen bloquejat el descart accidental (`∞`).
+- [x] **B5. Aliança (*Team-Up / Equipo*):** Valida que tots dos personatges requerits siguin en joc (com a Heroi/Alter-Ego o Aliat) abans de permetre jugar la carta.
+
+---
+
+## Onada 2 i 3 — Propostes pendents d'Expansions *(per revisar i aprovar!)*
 
 ### C. Mecàniques especials d'Herois i Aspectes d'expansions
 - [ ] **C1. Aspecte `'Pool` (Deadpool):** Afegir l'aspecte rosa `'Pool` al Lobby, al generador automàtic i al Constructor de Maços.

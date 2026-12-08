@@ -48,6 +48,7 @@ export interface CardData {
   flavor?: string | null;
   double_sided?: boolean;
   is_unique?: boolean;
+  permanent?: boolean;
   imagesrc?: string | null;
   backimagesrc?: string | null;
   colors?: string[];
@@ -57,6 +58,8 @@ export interface StatusTokens {
   stunned: boolean;
   confused: boolean;
   tough: boolean;
+  stunnedCount?: number; // 0, 1, or 2 (for Steady characters)
+  confusedCount?: number; // 0, 1, or 2 (for Steady characters)
 }
 
 export interface CardInstance {
@@ -138,6 +141,7 @@ export interface VillainState {
   environments: CardInstance[];
   encounterDeck: CardInstance[];
   encounterDiscard: CardInstance[];
+  victoryDisplay?: CardInstance[];
 }
 
 export interface GameLogEntry {
@@ -180,6 +184,9 @@ export interface RevealedEncounterAlert {
   playerId: string;
   playerName: string;
   isShadowOfThePast?: boolean;
+  hasSurge?: boolean;
+  hasPeril?: boolean;
+  quickstrikeMinionUid?: string;
 }
 
 export interface CustomSavedDeck {

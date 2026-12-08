@@ -176,12 +176,12 @@ export function CardVisual({
           )}
           {status.stunned && (
             <span className="px-1 py-0.5 rounded bg-emerald-400 text-slate-950 text-[8px] font-black uppercase shadow">
-              ATORDIT
+              ATORDIT{(status.stunnedCount ?? 0) > 1 ? ` ×${status.stunnedCount}` : ""}
             </span>
           )}
           {status.confused && (
             <span className="px-1 py-0.5 rounded bg-purple-400 text-slate-950 text-[8px] font-black uppercase shadow">
-              CONFÚS
+              CONFÚS{(status.confusedCount ?? 0) > 1 ? ` ×${status.confusedCount}` : ""}
             </span>
           )}
         </div>

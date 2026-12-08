@@ -451,3 +451,146 @@ export function getResourceBonusHint(card?: CardData): string | null {
   if (icons.length === 0) return null;
   return `Efecte relacionat amb: ${icons.join(" / ")}`;
 }
+
+// ===== RRG 1.7 OFFICIAL KEYWORD PARSERS (BLOCS A + B) =====
+
+export function hasPatrolKeyword(card?: CardData): boolean {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  return /\bPatrol\b|\bPatrullas?\b/i.test(txt);
+}
+
+export function getRetaliateValue(card?: CardData): number {
+  const txt = card?.real_text || card?.text || "";
+  const m = txt.match(/\b(?:Retaliate|Represalia)\s+(\d+)/i);
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+export function hasRangedKeyword(card?: CardData): boolean {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  return /\bRanged\b|\bA distancia\b/i.test(txt);
+}
+
+export function hasStalwartKeyword(card?: CardData): boolean {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  return /\bStalwart\b|\bFirmeza\b/i.test(txt);
+}
+
+export function hasSteadyKeyword(card?: CardData): boolean {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  return /\bSteady\b|\bTes[oó]n\b/i.test(txt);
+}
+
+export function hasQuickstrikeKeyword(card?: CardData): boolean {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  return /\bQuickstrike\b|\bAtaque veloz\b/i.test(txt);
+}
+
+export function hasVillainousKeyword(card?: CardData): boolean {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  return /\bVillainous\b|\bInfame\b/i.test(txt);
+}
+
+export function hasSurgeKeyword(card?: CardData): boolean {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  return /\bSurge\b|\bOleada\b/i.test(txt);
+}
+
+export function hasPerilKeyword(card?: CardData): boolean {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  return /\bPeril\.|\bPeligro\./i.test(txt);
+}
+
+export function getHinderAmount(card: CardData | undefined, numPlayers: number): number {
+  const txt = card?.real_text || card?.text || "";
+  const m = txt.match(/\b(?:Hinder|Complicaci[oó]n)\s+(\d+)\s*(\[per_hero\]|icon-per_hero)?/i);
+  if (!m) return 0;
+  const base = parseInt(m[1], 10);
+  return m[2] ? base * Math.max(1, numPlayers) : base;
+}
+
+export function getInciteValue(card?: CardData): number {
+  const txt = card?.real_text || card?.text || "";
+  const m = txt.match(/\b(?:Incite|Incitar)\s+(\d+)/i);
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+export function getHazardIconCount(card?: CardData): number {
+  if (!card) return 0;
+  const en = card.real_text || "";
+  const es = card.text || "";
+  const enMatches = (en.match(/\[hazard\]|icon-hazard|Hazard Icon/gi) || []).length;
+  const esMatches = (es.match(/\[hazard\]|icon-hazard|icono de Riesgo/gi) || []).length;
+  return Math.max(enMatches, esMatches);
+}
+
+export function getAmplifyIconCount(card?: CardData): number {
+  if (!card) return 0;
+  const en = card.real_text || "";
+  const es = card.text || "";
+  const enMatches = (en.match(/\[amplify\]|icon-amplify|Amplify Icon/gi) || []).length;
+  const esMatches = (es.match(/\[amplify\]|icon-amplify|icono de Amplificaci/gi) || []).length;
+  return Math.max(enMatches, esMatches);
+}
+
+export function getUsesCount(card?: CardData): number {
+  const txt = card?.real_text || card?.text || "";
+  const m = txt.match(/\b(?:Uses|Usos)\s*\(\s*(\d+)/i);
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+export function hasRestrictedKeyword(card?: CardData): boolean {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  return /\bRestricted\.|\bRestringida\./i.test(txt);
+}
+
+export function getVictoryPoints(card?: CardData): number {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  const m = txt.match(/\b(?:Victory|Victoria)\s+(\d+)\./i);
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+export function isPermanentCard(card?: CardData): boolean {
+  if (!card) return false;
+  if (card.permanent) return true;
+  const txt = `${card.real_text ?? ""} ${card.text ?? ""}`;
+  return /\bPermanent\.|\bPermanente\./i.test(txt);
+}
+
+export function hasSetupKeyword(card?: CardData): boolean {
+  if (!card) return false;
+  if (card.type_code === "main_scheme" || card.type_code === "event") return false;
+  const txt = `${card.real_text ?? ""} ${card.text ?? ""}`;
+  return /\bSetup\.|\bInicio\./i.test(txt);
+}
+
+export function getTeamUpRequirements(card?: CardData): string[] | null {
+  const txt = card?.real_text || "";
+  const m = txt.match(/\bTeam-Up\s*\(([^)]+)\)/i);
+  if (!m) return null;
+  const parts = m[1]
+    .split(/\s+and\s+/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return parts.length >= 2 ? parts : null;
+}
+
+/**
+ * Helper for Steady/Standard status counts (backwards compatible with boolean status).
+ */
+export function getStatusCount(
+  status: { stunned: boolean; confused: boolean; stunnedCount?: number; confusedCount?: number },
+  kind: "stunned" | "confused"
+): number {
+  const countField = kind === "stunned" ? status.stunnedCount : status.confusedCount;
+  if (typeof countField === "number") return countField;
+  return status[kind] ? 1 : 0;
+}
+
+export function isStatusEffective(
+  status: { stunned: boolean; confused: boolean; stunnedCount?: number; confusedCount?: number },
+  kind: "stunned" | "confused",
+  isSteady: boolean
+): boolean {
+  const cnt = getStatusCount(status, kind);
+  return isSteady ? cnt >= 2 : cnt >= 1;
+}

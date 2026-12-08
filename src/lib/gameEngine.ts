@@ -14,17 +14,38 @@ import type {
 } from "@/types/marvel";
 import {
   buildAutoDeckSlots,
+  getAmplifyIconCount,
   getCardResources,
   getEventFormRestriction,
+  getHazardIconCount,
+  getHinderAmount,
+  getInciteValue,
   getResourceValueForTarget,
+  getRetaliateValue,
+  getStatusCount,
+  getTeamUpRequirements,
+  getUsesCount,
+  getVictoryPoints,
   hasCrisisIcon,
   hasGuardKeyword,
   hasOverkillKeyword,
+  hasPatrolKeyword,
+  hasPerilKeyword,
   hasPiercingKeyword,
+  hasQuickstrikeKeyword,
+  hasRangedKeyword,
+  hasRestrictedKeyword,
+  hasSetupKeyword,
+  hasStalwartKeyword,
+  hasSteadyKeyword,
+  hasSurgeKeyword,
   hasToughnessKeyword,
+  hasVillainousKeyword,
   hasWhenDefeatedEffect,
   hasWhenRevealedEffect,
+  isPermanentCard,
   isShadowOfThePastCard,
+  isStatusEffective,
   type CardCatalogIndex,
 } from "@/lib/cards";
 
@@ -42,7 +63,137 @@ export function shuffle<T>(items: T[]): T[] {
 }
 
 export function emptyStatus(): StatusTokens {
-  return { stunned: false, confused: false, tough: false };
+  return { stunned: false, confused: false, tough: false, stunnedCount: 0, confusedCount: 0 };
+}
+
+export function clearStatusKind(
+  status: StatusTokens,
+  kind: "stunned" | "confused"
+): StatusTokens {
+  if (kind === "stunned") {
+    return { ...status, stunned: false, stunnedCount: 0 };
+  }
+  return { ...status, confused: false, confusedCount: 0 };
+}
+
+export function toggleStatusSmart(
+  status: StatusTokens,
+  kind: keyof StatusTokens,
+  opts: { isStalwart?: boolean; isSteady?: boolean }
+): { next: StatusTokens; blockedByStalwart?: boolean; labelDelta: string } {
+  if (kind === "tough") {
+    const nextTough = !status.tough;
+    return {
+      next: { ...status, tough: nextTough },
+      labelDelta: nextTough ? "guanya Dur" : "perd Dur",
+    };
+  }
+  if (kind !== "stunned" && kind !== "confused") {
+    return { next: status, labelDelta: "" };
+  }
+  const name = kind === "stunned" ? "Atordit" : "Confús";
+  const cur = getStatusCount(status, kind);
+  if (opts.isStalwart && cur === 0) {
+    return { next: status, blockedByStalwart: true, labelDelta: "" };
+  }
+  const max = opts.isSteady ? 2 : 1;
+  const nextCount = cur >= max ? 0 : cur + 1;
+  const next: StatusTokens =
+    kind === "stunned"
+      ? { ...status, stunned: nextCount > 0, stunnedCount: nextCount }
+      : { ...status, confused: nextCount > 0, confusedCount: nextCount };
+  const labelDelta =
+    nextCount === 0
+      ? `perd ${name}`
+      : opts.isSteady
+      ? `té ${name} (${nextCount}/2 — Tesón)`
+      : `guanya ${name}`;
+  return { next, labelDelta };
+}
+
+export function getVillainKeywords(villain: VillainState, catalog: CardCatalogIndex) {
+  const cards = [
+    catalog.byCode.get(villain.villainStages[villain.currentStageIndex]),
+    ...villain.attachments.map((a) => catalog.byCode.get(a.code)),
+    ...villain.environments.map((e) => catalog.byCode.get(e.code)),
+  ];
+  return {
+    stalwart: cards.some((c) => hasStalwartKeyword(c)),
+    steady: cards.some((c) => hasSteadyKeyword(c)),
+    retaliate: cards.reduce((s, c) => s + getRetaliateValue(c), 0),
+    overkill: cards.some((c) => hasOverkillKeyword(c)),
+    piercing: cards.some((c) => hasPiercingKeyword(c)),
+    ranged: cards.some((c) => hasRangedKeyword(c)),
+  };
+}
+
+export function getHeroKeywords(player: PlayerState, catalog: CardCatalogIndex) {
+  const idCard = catalog.byCode.get(player.isAlterEgo ? player.alterEgoCode : player.heroCode);
+  const upgrades = player.playArea
+    .map((c) => catalog.byCode.get(c.code))
+    .filter((c) => c && c.type_code !== "ally");
+  const cards = [idCard, ...upgrades];
+  return {
+    stalwart: cards.some((c) => hasStalwartKeyword(c)),
+    steady: cards.some((c) => hasSteadyKeyword(c)),
+    retaliate: player.isAlterEgo ? 0 : cards.reduce((s, c) => s + getRetaliateValue(c), 0),
+    ranged: cards.some((c) => hasRangedKeyword(c)),
+    overkill: cards.some((c) => hasOverkillKeyword(c)),
+    piercing: cards.some((c) => hasPiercingKeyword(c)),
+  };
+}
+
+export function countGlobalHazardIcons(state: GameState, catalog: CardCatalogIndex): number {
+  if (!state.villain) return 0;
+  const allEncounterInPlay = [
+    ...state.villain.sideSchemes,
+    ...state.villain.environments,
+    ...state.villain.attachments,
+    ...state.players.flatMap((p) => p.engagedMinions),
+  ];
+  return allEncounterInPlay.reduce(
+    (sum, inst) => sum + getHazardIconCount(catalog.byCode.get(inst.code)),
+    0
+  );
+}
+
+export function countGlobalAmplifyIcons(state: GameState, catalog: CardCatalogIndex): number {
+  if (!state.villain) return 0;
+  const allEncounterInPlay = [
+    ...state.villain.sideSchemes,
+    ...state.villain.environments,
+    ...state.villain.attachments,
+    ...state.players.flatMap((p) => p.engagedMinions),
+  ];
+  return allEncounterInPlay.reduce(
+    (sum, inst) => sum + getAmplifyIconCount(catalog.byCode.get(inst.code)),
+    0
+  );
+}
+
+export function getMissingTeamUpCharacters(
+  state: GameState,
+  card: CardData | undefined,
+  catalog: CardCatalogIndex
+): string[] {
+  const reqs = getTeamUpRequirements(card);
+  if (!reqs) return [];
+  const inPlayNames = new Set<string>();
+  for (const p of state.players) {
+    const hc = catalog.byCode.get(p.heroCode);
+    const ac = catalog.byCode.get(p.alterEgoCode);
+    if (hc?.real_name) inPlayNames.add(hc.real_name.toLowerCase());
+    if (hc?.name) inPlayNames.add(hc.name.toLowerCase());
+    if (ac?.real_name) inPlayNames.add(ac.real_name.toLowerCase());
+    for (const c of p.playArea) {
+      const ci = catalog.byCode.get(c.code);
+      if (ci?.type_code === "ally") {
+        if (ci.real_name) inPlayNames.add(ci.real_name.toLowerCase());
+        if (ci.name) inPlayNames.add(ci.name.toLowerCase());
+      }
+    }
+  }
+  return reqs.filter((r) => !inPlayNames.has(r.toLowerCase()));
 }
 
 export function emptyResourcePool(): ResourcePool {
@@ -133,7 +284,8 @@ export type CardZone =
   | "environments"
   | "boostCards"
   | "encounterDeck"
-  | "encounterDiscard";
+  | "encounterDiscard"
+  | "victoryDisplay";
 
 export type GameAction =
   | { type: "JOIN_LOBBY"; playerId: string; name: string }
@@ -493,15 +645,131 @@ function evaluateGameOutcome(state: GameState, catalog: CardCatalogIndex): GameS
   return next;
 }
 
+interface AttackOptions {
+  piercing?: boolean;
+  overkill?: boolean;
+  ranged?: boolean;
+  attacker?:
+    | { kind: "hero"; playerId: string }
+    | { kind: "ally"; playerId: string; cardUid: string };
+}
+
+function applyRetaliateDamage(
+  state: GameState,
+  retaliateAmount: number,
+  defenderName: string,
+  opts: AttackOptions | undefined,
+  catalog: CardCatalogIndex
+): GameState {
+  if (retaliateAmount <= 0 || opts?.ranged || !opts?.attacker) return state;
+
+  if (opts.attacker.kind === "hero") {
+    const heroPlayer = state.players.find((p) => p.id === opts.attacker!.playerId);
+    if (!heroPlayer) return state;
+    if (heroPlayer.status.tough) {
+      return {
+        ...state,
+        players: state.players.map((p) =>
+          p.id === heroPlayer.id ? { ...p, status: { ...p.status, tough: false } } : p
+        ),
+        log: pushLog(
+          state.log,
+          defenderName,
+          `activa Represàlia ${retaliateAmount}, però ${heroPlayer.name} l'absorbeix amb DUR!`
+        ),
+      };
+    }
+    const nextHp = Math.max(0, heroPlayer.hp - retaliateAmount);
+    const nextState: GameState = {
+      ...state,
+      players: state.players.map((p) =>
+        p.id === heroPlayer.id ? { ...p, hp: nextHp } : p
+      ),
+      log: pushLog(
+        state.log,
+        defenderName,
+        `activa Represàlia ${retaliateAmount} → ${heroPlayer.name} rep ${retaliateAmount} de dany (${nextHp}/${heroPlayer.maxHp} PV).`
+      ),
+    };
+    return evaluateGameOutcome(nextState, catalog);
+  }
+
+  // Ally attacker takes Retaliate damage
+  const { playerId, cardUid } = opts.attacker;
+  const owner = state.players.find((p) => p.id === playerId);
+  const ally = owner?.playArea.find((c) => c.uid === cardUid);
+  if (!owner || !ally) return state;
+  const allyInfo = catalog.byCode.get(ally.code);
+  const aName = allyInfo?.name ?? "Aliat";
+
+  if (ally.status.tough) {
+    return {
+      ...state,
+      players: state.players.map((p) =>
+        p.id === owner.id
+          ? {
+              ...p,
+              playArea: p.playArea.map((c) =>
+                c.uid === ally.uid ? { ...c, status: { ...c.status, tough: false } } : c
+              ),
+            }
+          : p
+      ),
+      log: pushLog(
+        state.log,
+        defenderName,
+        `activa Represàlia ${retaliateAmount}, però "${aName}" l'absorbeix amb DUR!`
+      ),
+    };
+  }
+
+  const maxHp = allyInfo?.health ?? 2;
+  const nextDmg = ally.damage + retaliateAmount;
+  const defeated = nextDmg >= maxHp;
+
+  return {
+    ...state,
+    players: state.players.map((p) => {
+      if (p.id !== owner.id) return p;
+      if (defeated) {
+        return {
+          ...p,
+          playArea: p.playArea.filter((c) => c.uid !== ally.uid),
+          discard: [
+            { ...ally, exhausted: false, damage: 0, status: emptyStatus() },
+            ...p.discard,
+          ],
+        };
+      }
+      return {
+        ...p,
+        playArea: p.playArea.map((c) =>
+          c.uid === ally.uid ? { ...c, damage: nextDmg } : c
+        ),
+      };
+    }),
+    log: pushLog(
+      state.log,
+      defenderName,
+      `activa Represàlia ${retaliateAmount} → "${aName}" rep ${retaliateAmount} de dany${
+        defeated ? " i és derrotat!" : "."
+      }`
+    ),
+  };
+}
+
 function dealDamageToVillain(
   state: GameState,
   amount: number,
   attackerLabel: string,
-  catalog: CardCatalogIndex
+  catalog: CardCatalogIndex,
+  opts?: AttackOptions
 ): GameState {
   if (!state.villain || amount <= 0) return state;
-  if (state.villain.status.tough) {
-    return {
+  const vKw = getVillainKeywords(state.villain, catalog);
+
+  if (state.villain.status.tough && !opts?.piercing) {
+    const afterTough: GameState = {
       ...state,
       villain: {
         ...state.villain,
@@ -513,18 +781,32 @@ function dealDamageToVillain(
         `ataca ${state.villain.setName}, però la fitxa de DUR absorbeix tot el dany i es descarta!`
       ),
     };
+    return applyRetaliateDamage(afterTough, vKw.retaliate, state.villain.setName, opts, catalog);
   }
+
+  const pierced = state.villain.status.tough && opts?.piercing;
   const nextHp = Math.max(0, state.villain.hp - amount);
-  const nextState: GameState = {
+  const survived = nextHp > 0;
+  let nextState: GameState = {
     ...state,
-    villain: { ...state.villain, hp: nextHp },
+    villain: {
+      ...state.villain,
+      hp: nextHp,
+      status: pierced ? { ...state.villain.status, tough: false } : state.villain.status,
+    },
     log: pushLog(
       state.log,
       attackerLabel,
-      `fa ${amount} de dany a ${state.villain.setName} (${nextHp}/${state.villain.maxHp} PV).`
+      `fa ${amount} de dany a ${state.villain.setName}${
+        pierced ? " (Penetrant retira DUR!)" : ""
+      } (${nextHp}/${state.villain.maxHp} PV).`
     ),
   };
-  return evaluateGameOutcome(nextState, catalog);
+  nextState = evaluateGameOutcome(nextState, catalog);
+  if (survived) {
+    nextState = applyRetaliateDamage(nextState, vKw.retaliate, state.villain.setName, opts, catalog);
+  }
+  return nextState;
 }
 
 function dealDamageToTarget(
@@ -532,10 +814,11 @@ function dealDamageToTarget(
   target: AttackTarget,
   amount: number,
   attackerLabel: string,
-  catalog: CardCatalogIndex
+  catalog: CardCatalogIndex,
+  opts?: AttackOptions
 ): GameState {
   if (target.kind === "villain") {
-    return dealDamageToVillain(state, amount, attackerLabel, catalog);
+    return dealDamageToVillain(state, amount, attackerLabel, catalog, opts);
   }
   if (!state.villain || amount <= 0) return state;
 
@@ -545,9 +828,10 @@ function dealDamageToTarget(
 
   const info = catalog.byCode.get(minion.code);
   const mName = info?.name ?? minion.code;
+  const mRetaliate = getRetaliateValue(info);
 
-  if (minion.status.tough) {
-    return {
+  if (minion.status.tough && !opts?.piercing) {
+    const afterTough: GameState = {
       ...state,
       players: state.players.map((p) =>
         p.id === owner.id
@@ -567,9 +851,12 @@ function dealDamageToTarget(
         `ataca el sequaç "${mName}", però la fitxa de DUR absorbeix el dany i es descarta!`
       ),
     };
+    return applyRetaliateDamage(afterTough, mRetaliate, mName, opts, catalog);
   }
 
+  const pierced = minion.status.tough && opts?.piercing;
   const maxHp = info?.health ?? 3;
+  const remHpBefore = Math.max(1, maxHp - minion.damage);
   const nextDamage = minion.damage + amount;
   const defeated = nextDamage >= maxHp;
 
@@ -580,10 +867,13 @@ function dealDamageToTarget(
       exhausted: false,
       status: emptyStatus(),
     };
+    const vp = getVictoryPoints(info);
     const reminder = hasWhenDefeatedEffect(info)
       ? " ⚠️ Recorda resoldre el seu efecte «Cuando se derrote»!"
       : "";
-    return {
+    const overkillExcess = opts?.overkill ? Math.max(0, amount - remHpBefore) : 0;
+
+    let nextState: GameState = {
       ...state,
       players: state.players.map((p) =>
         p.id === owner.id
@@ -595,25 +885,53 @@ function dealDamageToTarget(
       ),
       villain: {
         ...state.villain,
-        encounterDiscard: [cleaned, ...state.villain.encounterDiscard],
+        victoryDisplay:
+          vp > 0
+            ? [...(state.villain.victoryDisplay ?? []), cleaned]
+            : state.villain.victoryDisplay ?? [],
+        encounterDiscard:
+          vp > 0
+            ? state.villain.encounterDiscard
+            : [cleaned, ...state.villain.encounterDiscard],
       },
       log: pushLog(
         state.log,
         attackerLabel,
-        `fa ${amount} de dany a "${mName}" → Sequaç derrotat (al descart d'encontres)!${reminder}`
+        `fa ${amount} de dany a "${mName}"${
+          pierced ? " (Penetrant retira DUR!)" : ""
+        } → Sequaç derrotat${
+          vp > 0 ? ` (🏆 +${vp} pts a la Zona de Victòria!)` : " (al descart d'encontres)"
+        }!${reminder}`
       ),
     };
+
+    if (overkillExcess > 0) {
+      nextState = dealDamageToVillain(
+        nextState,
+        overkillExcess,
+        `${attackerLabel} (Brutalitat)`,
+        catalog,
+        { ranged: true } // Overkill excess damage does not trigger Villain Retaliate
+      );
+    }
+    return nextState;
   }
 
   const remHp = Math.max(0, maxHp - nextDamage);
-  return {
+  const afterHit: GameState = {
     ...state,
     players: state.players.map((p) =>
       p.id === owner.id
         ? {
             ...p,
             engagedMinions: p.engagedMinions.map((m) =>
-              m.uid === minion.uid ? { ...m, damage: nextDamage } : m
+              m.uid === minion.uid
+                ? {
+                    ...m,
+                    damage: nextDamage,
+                    status: pierced ? { ...m.status, tough: false } : m.status,
+                  }
+                : m
             ),
           }
         : p
@@ -621,9 +939,12 @@ function dealDamageToTarget(
     log: pushLog(
       state.log,
       attackerLabel,
-      `fa ${amount} de dany al sequaç "${mName}" (li queden ${remHp}/${maxHp} PV).`
+      `fa ${amount} de dany al sequaç "${mName}"${
+        pierced ? " (Penetrant retira DUR!)" : ""
+      } (li queden ${remHp}/${maxHp} PV).`
     ),
   };
+  return applyRetaliateDamage(afterHit, mRetaliate, mName, opts, catalog);
 }
 
 function removeThreatFromTarget(
@@ -657,28 +978,37 @@ function removeThreatFromTarget(
   if (nextThreat === 0) {
     const cleaned: CardInstance = { ...scheme, threat: 0, exhausted: false };
     const isPlayerScheme = info?.type_code === "player_side_scheme" && scheme.ownerId;
+    const vp = getVictoryPoints(info);
     const reminder = hasWhenDefeatedEffect(info)
       ? " ⚠️ Recorda resoldre el seu efecte «Cuando se derrote»!"
       : "";
 
     return {
       ...state,
-      players: isPlayerScheme
-        ? state.players.map((p) =>
-            p.id === scheme.ownerId ? { ...p, discard: [cleaned, ...p.discard] } : p
-          )
-        : state.players,
+      players:
+        isPlayerScheme && vp === 0
+          ? state.players.map((p) =>
+              p.id === scheme.ownerId ? { ...p, discard: [cleaned, ...p.discard] } : p
+            )
+          : state.players,
       villain: {
         ...state.villain,
         sideSchemes: state.villain.sideSchemes.filter((ss) => ss.uid !== scheme.uid),
-        encounterDiscard: isPlayerScheme
-          ? state.villain.encounterDiscard
-          : [cleaned, ...state.villain.encounterDiscard],
+        victoryDisplay:
+          vp > 0
+            ? [...(state.villain.victoryDisplay ?? []), cleaned]
+            : state.villain.victoryDisplay ?? [],
+        encounterDiscard:
+          isPlayerScheme || vp > 0
+            ? state.villain.encounterDiscard
+            : [cleaned, ...state.villain.encounterDiscard],
       },
       log: pushLog(
         state.log,
         thwarterLabel,
-        `retira ${amount} d'amenaça de "${sName}" → Pla secundari derrotat i descartat!${reminder}`
+        `retira ${amount} d'amenaça de "${sName}" → Pla secundari derrotat${
+          vp > 0 ? ` (🏆 +${vp} pts a la Zona de Victòria!)` : " i descartat"
+        }!${reminder}`
       ),
     };
   }
@@ -725,11 +1055,41 @@ function routeRevealedEncounter(
     },
   };
 
+  const inciteVal = getInciteValue(info);
+  const hasSurge = hasSurgeKeyword(info);
+  const hasPeril = hasPerilKeyword(info);
+  const isQuickstrikeHero =
+    info?.type_code === "minion" &&
+    hasQuickstrikeKeyword(info) &&
+    Boolean(player && !player.isAlterEgo);
+
+  // Apply Incite X automatically to Main Scheme when revealed!
+  let baseState = state;
+  if (inciteVal > 0 && baseState.villain) {
+    const incThreat = baseState.villain.mainSchemeThreat + inciteVal;
+    baseState = evaluateGameOutcome(
+      {
+        ...baseState,
+        villain: { ...baseState.villain, mainSchemeThreat: incThreat },
+        log: pushLog(
+          baseState.log,
+          cardName,
+          `Incitar ${inciteVal}: +${inciteVal} amenaça al Pla Principal (${incThreat}/${baseState.villain.mainSchemeThreshold}).`,
+          "phase"
+        ),
+      },
+      catalog
+    );
+  }
+
   const shouldAlert =
     info?.type_code === "treachery" ||
     info?.type_code === "obligation" ||
     isShadowOfThePastCard(info) ||
-    hasWhenRevealedEffect(info);
+    hasWhenRevealedEffect(info) ||
+    hasSurge ||
+    hasPeril ||
+    isQuickstrikeHero;
 
   const alertPayload = shouldAlert
     ? {
@@ -738,85 +1098,96 @@ function routeRevealedEncounter(
         playerId,
         playerName: actorName,
         isShadowOfThePast: isShadowOfThePastCard(info),
+        hasSurge,
+        hasPeril,
+        quickstrikeMinionUid: isQuickstrikeHero ? revealed.uid : undefined,
       }
-    : state.lastRevealedEncounter;
+    : baseState.lastRevealedEncounter;
 
   if (info?.type_code === "minion") {
-    const players = state.players.map((p) =>
+    const players = baseState.players.map((p) =>
       p.id === playerId
         ? { ...p, engagedMinions: [...p.engagedMinions, revealed] }
         : p
     );
     return {
-      ...state,
+      ...baseState,
       players,
       lastRevealedEncounter: alertPayload,
       log: pushLog(
-        state.log,
+        baseState.log,
         actorName,
-        `revela el sequaç "${cardName}" (entra enfrontat a ${actorName}).`
+        `revela el sequaç "${cardName}" (entra enfrontat a ${actorName})${
+          isQuickstrikeHero ? " · ⚡ ASSALT RÀPID!" : ""
+        }${hasSurge ? " · 🌊 ONADA!" : ""}.`
       ),
     };
   }
 
   if (info?.type_code === "side_scheme") {
-    const startThreat =
+    const baseThreat =
       calcThreat(info, numPlayers, "base_threat") || info.base_threat || 2;
+    const hinderExtra = getHinderAmount(info, numPlayers);
+    const startThreat = baseThreat + hinderExtra;
     const schemeInst: CardInstance = { ...revealed, threat: startThreat };
     return {
-      ...state,
+      ...baseState,
       villain: {
-        ...state.villain,
-        sideSchemes: [...state.villain.sideSchemes, schemeInst],
+        ...baseState.villain!,
+        sideSchemes: [...baseState.villain!.sideSchemes, schemeInst],
       },
       lastRevealedEncounter: alertPayload,
       log: pushLog(
-        state.log,
+        baseState.log,
         actorName,
-        `revela el pla secundari "${cardName}" amb ${startThreat} d'amenaça.`
+        `revela el pla secundari "${cardName}" amb ${startThreat} d'amenaça${
+          hinderExtra > 0 ? ` (inclou +${hinderExtra} de Complicació)` : ""
+        }${hasSurge ? " · 🌊 ONADA!" : ""}.`
       ),
     };
   }
 
   if (info?.type_code === "attachment") {
     return {
-      ...state,
+      ...baseState,
       villain: {
-        ...state.villain,
-        attachments: [...state.villain.attachments, revealed],
+        ...baseState.villain!,
+        attachments: [...baseState.villain!.attachments, revealed],
       },
       lastRevealedEncounter: alertPayload,
       log: pushLog(
-        state.log,
+        baseState.log,
         actorName,
-        `revela l'accessori "${cardName}" vinculat al vilà.`
+        `revela l'accessori "${cardName}" vinculat al vilà${hasSurge ? " · 🌊 ONADA!" : ""}.`
       ),
     };
   }
 
   if (info?.type_code === "environment") {
     return {
-      ...state,
+      ...baseState,
       villain: {
-        ...state.villain,
-        environments: [...state.villain.environments, revealed],
+        ...baseState.villain!,
+        environments: [...baseState.villain!.environments, revealed],
       },
       lastRevealedEncounter: alertPayload,
-      log: pushLog(state.log, actorName, `revela l'entorn "${cardName}" en joc.`),
+      log: pushLog(baseState.log, actorName, `revela l'entorn "${cardName}" en joc.`),
     };
   }
 
   return {
-    ...state,
+    ...baseState,
     villain: {
-      ...state.villain,
-      encounterDiscard: [revealed, ...state.villain.encounterDiscard],
+      ...baseState.villain!,
+      encounterDiscard: [revealed, ...baseState.villain!.encounterDiscard],
     },
     lastRevealedEncounter: alertPayload,
     log: pushLog(
-      state.log,
+      baseState.log,
       actorName,
-      `revela "${cardName}" (${info?.type_name ?? "Encontre"}) → resol l'efecte i va al descart d'encontres.`
+      `revela "${cardName}" (${info?.type_name ?? "Encontre"}) → resol l'efecte i va al descart d'encontres${
+        hasSurge ? " · 🌊 ONADA!" : ""
+      }.`
     ),
   };
 }
@@ -848,6 +1219,8 @@ function getZoneArray(state: GameState, zone: CardZone, playerId?: string): Card
       return state.villain?.encounterDeck ?? [];
     case "encounterDiscard":
       return state.villain?.encounterDiscard ?? [];
+    case "victoryDisplay":
+      return state.villain?.victoryDisplay ?? [];
   }
 }
 
@@ -1083,12 +1456,25 @@ export function applyGameAction(
             : buildAutoDeckSlots(allCards, catalog.byCode, heroCode, lp.deckChoice.aspect);
 
         const deckCards: CardInstance[] = [];
+        const setupPlayArea: CardInstance[] = [];
         for (const [code, qty] of Object.entries(slots)) {
           const cardInfo = catalog.byCode.get(code);
           if (!cardInfo) continue;
           if (cardInfo.type_code === "hero" || cardInfo.type_code === "alter_ego") continue;
-          for (let i = 0; i < qty; i++) {
-            deckCards.push(makeCardInstance(code, { ownerId: lp.id }));
+          // B4. Permanent & Setup cards start directly in playArea with their Uses counters!
+          if (isPermanentCard(cardInfo) || hasSetupKeyword(cardInfo)) {
+            for (let i = 0; i < qty; i++) {
+              setupPlayArea.push(
+                makeCardInstance(code, {
+                  ownerId: lp.id,
+                  counters: getUsesCount(cardInfo),
+                })
+              );
+            }
+          } else {
+            for (let i = 0; i < qty; i++) {
+              deckCards.push(makeCardInstance(code, { ownerId: lp.id }));
+            }
           }
         }
 
@@ -1114,7 +1500,7 @@ export function applyGameAction(
           deck,
           hand,
           discard: [],
-          playArea: [],
+          playArea: setupPlayArea,
           engagedMinions: [],
           dealtEncounter: [],
           obligations: [],
@@ -1146,6 +1532,7 @@ export function applyGameAction(
         environments: [],
         encounterDeck: shuffle(encounterCards),
         encounterDiscard: [],
+        victoryDisplay: [],
       };
 
       return {
@@ -1332,26 +1719,31 @@ export function applyGameAction(
 
     case "TOGGLE_PLAYER_STATUS": {
       const target = state.players.find((p) => p.id === action.playerId);
+      if (!target) return state;
+      const kw = getHeroKeywords(target, catalog);
+      const res = toggleStatusSmart(target.status, action.status, {
+        isStalwart: kw.stalwart,
+        isSteady: kw.steady,
+      });
+      if (res.blockedByStalwart) {
+        return {
+          ...state,
+          log: pushLog(
+            state.log,
+            target.name,
+            "🛡️ Té Fermesa (Stalwart) i no pot quedar Atordit ni Confús!",
+            "system"
+          ),
+          updatedAt: now,
+        };
+      }
       const players = state.players.map((p) =>
-        p.id === action.playerId
-          ? { ...p, status: { ...p.status, [action.status]: !p.status[action.status] } }
-          : p
+        p.id === action.playerId ? { ...p, status: res.next } : p
       );
-      const labels: Record<keyof StatusTokens, string> = {
-        stunned: "Atordit",
-        confused: "Confús",
-        tough: "Dur",
-      };
       return {
         ...state,
         players,
-        log: target
-          ? pushLog(
-              state.log,
-              target.name,
-              `${!target.status[action.status] ? "guanya" : "perd"} l'estat ${labels[action.status]}.`
-            )
-          : state.log,
+        log: pushLog(state.log, target.name, `${res.labelDelta}.`),
         updatedAt: now,
       };
     }
@@ -1418,6 +1810,21 @@ export function applyGameAction(
             updatedAt: now,
           };
         }
+
+        // B5. Team-Up requirement check!
+        const missingTeam = getMissingTeamUpCharacters(state, targetInfo, catalog);
+        if (missingTeam.length > 0) {
+          return {
+            ...state,
+            log: pushLog(
+              state.log,
+              player.name,
+              `⚠️ Carta d'Aliança ("${targetInfo.name}"): falten en joc ${missingTeam.join(", ")}!`,
+              "system"
+            ),
+            updatedAt: now,
+          };
+        }
       }
 
       const uniquePayUids = Array.from(new Set(action.paymentCardUids)).filter(
@@ -1456,6 +1863,7 @@ export function applyGameAction(
 
       let allyWarning = "";
       let uniqueWarning = "";
+      let restrictedWarning = "";
 
       if (targetInfo.is_unique && !isEvent) {
         const alreadyInPlay = state.players.some(
@@ -1468,12 +1876,25 @@ export function applyGameAction(
         }
       }
 
+      const initialUses = getUsesCount(targetInfo);
+      const allyStartsTough =
+        targetInfo.type_code === "ally" && hasToughnessKeyword(targetInfo);
+
       const players = state.players.map((p) => {
         if (p.id !== action.playerId) return p;
         const hand = p.hand.filter((c) => !spentSet.has(c.uid));
         const nextPlayArea =
           !isEvent && !isPlayerSideScheme
-            ? [...p.playArea, { ...targetCard, exhausted: false, damage: 0, counters: 0 }]
+            ? [
+                ...p.playArea,
+                {
+                  ...targetCard,
+                  exhausted: false,
+                  damage: 0,
+                  counters: initialUses,
+                  status: { ...emptyStatus(), tough: allyStartsTough },
+                },
+              ]
             : p.playArea;
         const nextDiscard = isEvent
           ? [{ ...targetCard, exhausted: false }, ...discardedPayments, ...p.discard]
@@ -1485,6 +1906,15 @@ export function applyGameAction(
           ).length;
           if (allyCount > 3) {
             allyWarning = ` ⚠️ Límit d'aliats: tens ${allyCount}/3 aliats (descarta'n 1 llevat que tinguis una millora de límit).`;
+          }
+        }
+
+        if (hasRestrictedKeyword(targetInfo)) {
+          const restCount = nextPlayArea.filter((c) =>
+            hasRestrictedKeyword(catalog.byCode.get(c.code))
+          ).length;
+          if (restCount > 2) {
+            restrictedWarning = ` ⚠️ Límit de Restringides (${restCount}/2): descarta 1 millora Restringida!`;
           }
         }
 
@@ -1527,7 +1957,9 @@ export function applyGameAction(
         log: pushLog(
           state.log,
           player.name,
-          `${isEvent ? "juga l'esdeveniment" : "posa en joc"} "${targetInfo.name}" (${payDesc}).${allyWarning}${uniqueWarning}`
+          `${isEvent ? "juga l'esdeveniment" : "posa en joc"} "${targetInfo.name}" (${payDesc})${
+            initialUses > 0 ? ` amb ${initialUses} usos` : ""
+          }.${allyWarning}${uniqueWarning}${restrictedWarning}`
         ),
         updatedAt: now,
       };
@@ -1707,14 +2139,15 @@ export function applyGameAction(
       }
 
       if (action.kind === "attack") {
-        // Exhaust hero; if Stunned, remove Stunned FIRST instead of attacking!
-        if (player.status.stunned) {
+        const heroKw = getHeroKeywords(player, catalog);
+        // Exhaust hero; if effectively Stunned (1, or 2 if Steady), remove Stunned FIRST!
+        if (isStatusEffective(player.status, "stunned", heroKw.steady)) {
           const players = state.players.map((p) =>
             p.id === player.id
               ? {
                   ...p,
                   identityExhausted: true,
-                  status: { ...p.status, stunned: false },
+                  status: clearStatusKind(p.status, "stunned"),
                 }
               : p
           );
@@ -1732,7 +2165,6 @@ export function applyGameAction(
 
         const attackTarget: AttackTarget = action.attackTarget ?? { kind: "villain" };
 
-        // Guard ONLY blocks attacking the Villain (you can still attack the Guard minion!)
         if (attackTarget.kind === "villain") {
           const guardMinion = player.engagedMinions.find((m) =>
             hasGuardKeyword(catalog.byCode.get(m.code))
@@ -1765,19 +2197,25 @@ export function applyGameAction(
           attackTarget,
           atk,
           `${player.name} (${idCard.name})`,
-          catalog
+          catalog,
+          {
+            piercing: heroKw.piercing,
+            overkill: heroKw.overkill,
+            ranged: heroKw.ranged,
+            attacker: { kind: "hero", playerId: player.id },
+          }
         );
       }
 
       if (action.kind === "thwart") {
-        // If Confused, remove Confused FIRST instead of thwarting!
-        if (player.status.confused) {
+        const heroKw = getHeroKeywords(player, catalog);
+        if (isStatusEffective(player.status, "confused", heroKw.steady)) {
           const players = state.players.map((p) =>
             p.id === player.id
               ? {
                   ...p,
                   identityExhausted: true,
-                  status: { ...p.status, confused: false },
+                  status: clearStatusKind(p.status, "confused"),
                 }
               : p
           );
@@ -1795,7 +2233,6 @@ export function applyGameAction(
 
         const thwartTarget: ThwartTarget = action.thwartTarget ?? { kind: "mainScheme" };
 
-        // Crisis ONLY blocks thwarting the Main Scheme (you can thwart the Crisis side scheme!)
         if (thwartTarget.kind === "mainScheme") {
           const crisisScheme = state.villain.sideSchemes.find((ss) =>
             hasCrisisIcon(catalog.byCode.get(ss.code))
@@ -1808,6 +2245,23 @@ export function applyGameAction(
                 state.log,
                 player.name,
                 `⚠️ Hi ha un Pla Secundari amb Crisi ("${sName}")! Primer intervé en aquest pla secundari.`,
+                "system"
+              ),
+              updatedAt: now,
+            };
+          }
+          // A1. Patrol minion blocks thwarting the Main Scheme!
+          const patrolMinion = player.engagedMinions.find((m) =>
+            hasPatrolKeyword(catalog.byCode.get(m.code))
+          );
+          if (patrolMinion) {
+            const pName = catalog.byCode.get(patrolMinion.code)?.name ?? "Sequaç";
+            return {
+              ...state,
+              log: pushLog(
+                state.log,
+                player.name,
+                `⚠️ No pots intervenir al Pla Principal mentre "${pName}" (Patrulla) estigui enfrontat a tu!`,
                 "system"
               ),
               updatedAt: now,
@@ -1921,7 +2375,14 @@ export function applyGameAction(
           updatedAt: now,
         };
 
-        nextState = dealDamageToTarget(nextState, attackTarget, atk, info.name, catalog);
+        nextState = dealDamageToTarget(nextState, attackTarget, atk, info.name, catalog, {
+          piercing: hasPiercingKeyword(info),
+          overkill: hasOverkillKeyword(info),
+          ranged: hasRangedKeyword(info),
+          attacker: defeated
+            ? undefined
+            : { kind: "ally", playerId: player.id, cardUid: ally.uid },
+        });
         if (defeated) {
           nextState = {
             ...nextState,
@@ -1971,6 +2432,22 @@ export function applyGameAction(
                 state.log,
                 player.name,
                 `⚠️ "${info.name}" no pot treure amenaça del Pla Principal mentre hi hagi Crisi ("${sName}")!`,
+                "system"
+              ),
+              updatedAt: now,
+            };
+          }
+          const patrolMinion = player.engagedMinions.find((m) =>
+            hasPatrolKeyword(catalog.byCode.get(m.code))
+          );
+          if (patrolMinion) {
+            const pName = catalog.byCode.get(patrolMinion.code)?.name ?? "Sequaç";
+            return {
+              ...state,
+              log: pushLog(
+                state.log,
+                player.name,
+                `⚠️ "${info.name}" no pot intervenir al Pla Principal mentre "${pName}" (Patrulla) estigui enfrontat!`,
                 "system"
               ),
               updatedAt: now,
@@ -2040,19 +2517,21 @@ export function applyGameAction(
         0
       );
 
+      const vKw = getVillainKeywords(state.villain, catalog);
+
       // Hero form -> Villain Attacks!
       if (!target.isAlterEgo) {
-        if (state.villain.status.stunned) {
+        if (isStatusEffective(state.villain.status, "stunned", vKw.steady)) {
           return {
             ...state,
             villain: {
               ...state.villain,
-              status: { ...state.villain.status, stunned: false },
+              status: clearStatusKind(state.villain.status, "stunned"),
             },
             log: pushLog(
               state.log,
               state.villain.setName,
-              `intenta atacar ${target.name}, però està ATORDIT! Es descarta la fitxa i l'atac s'anul·la.`,
+              `intenta atacar ${target.name}, però està ATORDIT! Es descarten les fitxes i l'atac s'anul·la.`,
               "phase"
             ),
             updatedAt: now,
@@ -2087,17 +2566,17 @@ export function applyGameAction(
       }
 
       // Alter-Ego form -> Villain Schemes!
-      if (state.villain.status.confused) {
+      if (isStatusEffective(state.villain.status, "confused", vKw.steady)) {
         return {
           ...state,
           villain: {
             ...state.villain,
-            status: { ...state.villain.status, confused: false },
+            status: clearStatusKind(state.villain.status, "confused"),
           },
           log: pushLog(
             state.log,
             state.villain.setName,
-            `intenta conspirar contra ${target.name}, però està CONFÚS! Es descarta la fitxa i la conspiració s'anul·la.`,
+            `intenta conspirar contra ${target.name}, però està CONFÚS! Es descarten les fitxes i la conspiració s'anul·la.`,
             "phase"
           ),
           updatedAt: now,
@@ -2193,25 +2672,20 @@ export function applyGameAction(
       const targetPlayer = state.players.find((p) => p.id === act.targetPlayerId);
       if (!targetPlayer) return { ...state, pendingActivation: null, updatedAt: now };
 
-      // Collect and reveal all boost cards of this activation
+      // Collect and reveal all boost cards of this activation (+ A7. Amplify icons per boost card!)
       const actBoostCards = state.villain.boostCards.filter((bc) =>
         act.boostCardUids.includes(bc.uid)
       );
+      const amplifyPerBoost = countGlobalAmplifyIcons(state, catalog);
       const boostSum = actBoostCards.reduce(
-        (sum, bc) => sum + (catalog.byCode.get(bc.code)?.boost ?? 0),
+        (sum, bc) => sum + (catalog.byCode.get(bc.code)?.boost ?? 0) + amplifyPerBoost,
         0
       );
       const totalPower = Math.max(0, act.baseValue + boostSum + act.extraModifier);
 
-      const vCard = catalog.byCode.get(
-        state.villain.villainStages[state.villain.currentStageIndex]
-      );
-      const hasOverkill =
-        hasOverkillKeyword(vCard) ||
-        state.villain.attachments.some((a) => hasOverkillKeyword(catalog.byCode.get(a.code)));
-      const hasPiercing =
-        hasPiercingKeyword(vCard) ||
-        state.villain.attachments.some((a) => hasPiercingKeyword(catalog.byCode.get(a.code)));
+      const vKw = getVillainKeywords(state.villain, catalog);
+      const hasOverkill = vKw.overkill;
+      const hasPiercing = vKw.piercing;
 
       const discardedBoosts = actBoostCards.map((bc) => ({ ...bc, faceDown: false }));
       const remainingBoosts = state.villain.boostCards.filter(
@@ -2219,7 +2693,7 @@ export function applyGameAction(
       );
       const boostSummary =
         actBoostCards.length > 0
-          ? ` (+${boostSum} ★ impuls)`
+          ? ` (+${boostSum} ★ impuls${amplifyPerBoost > 0 ? ` incl. Amplificació` : ""})`
           : "";
 
       // SCHEME resolution
@@ -2366,7 +2840,7 @@ export function applyGameAction(
         }
       }
 
-      const nextState: GameState = {
+      let nextState: GameState = {
         ...state,
         pendingActivation: null,
         players,
@@ -2378,7 +2852,30 @@ export function applyGameAction(
         log: pushLog(state.log, state.villain.setName, logMsg, "phase"),
         updatedAt: now,
       };
-      return evaluateGameOutcome(nextState, catalog);
+      nextState = evaluateGameOutcome(nextState, catalog);
+
+      // A2. Hero Retaliate X against Villain attack (if attacked Hero survived & Villain is not Ranged!)
+      if (act.defenseMode !== "ally" && !vKw.ranged) {
+        const retPlayerId =
+          act.defenseMode === "hero"
+            ? act.defenderPlayerId ?? targetPlayer.id
+            : targetPlayer.id;
+        const retPlayer = nextState.players.find((p) => p.id === retPlayerId);
+        if (retPlayer && retPlayer.hp > 0) {
+          const heroRet = getHeroKeywords(retPlayer, catalog).retaliate;
+          if (heroRet > 0) {
+            nextState = dealDamageToVillain(
+              nextState,
+              heroRet,
+              `${retPlayer.name} (Represàlia ${heroRet})`,
+              catalog,
+              { ranged: true }
+            );
+          }
+        }
+      }
+
+      return nextState;
     }
 
     case "ACTIVATE_MINION": {
@@ -2388,16 +2885,40 @@ export function applyGameAction(
       if (!owner || !minion) return state;
       const info = catalog.byCode.get(minion.code);
       const mName = info?.name ?? minion.code;
+      const mSteady = hasSteadyKeyword(info);
+      const mVillainous = hasVillainousKeyword(info);
+
+      // Helper for A5. Villainous minion boost draw!
+      let workingVillain = state.villain;
+      let workingLog = state.log;
+      let villainousBoost = 0;
+      let villainousNote = "";
+      const drawVillainousBoost = () => {
+        if (!mVillainous) return;
+        const res = drawTopEncounterCard(workingVillain, workingLog);
+        workingVillain = res.villain;
+        workingLog = res.log;
+        if (res.card) {
+          const bInfo = catalog.byCode.get(res.card.code);
+          const amp = countGlobalAmplifyIcons(state, catalog);
+          villainousBoost = (bInfo?.boost ?? 0) + amp;
+          workingVillain = {
+            ...workingVillain,
+            encounterDiscard: [{ ...res.card, faceDown: false }, ...workingVillain.encounterDiscard],
+          };
+          villainousNote = ` (+${villainousBoost} ★ Infame: ${bInfo?.name ?? res.card.code})`;
+        }
+      };
 
       // Hero form -> Minion Attacks
       if (!owner.isAlterEgo) {
-        if (minion.status.stunned) {
+        if (isStatusEffective(minion.status, "stunned", mSteady)) {
           const players = state.players.map((p) =>
             p.id === owner.id
               ? {
                   ...p,
                   engagedMinions: p.engagedMinions.map((m) =>
-                    m.uid === minion.uid ? { ...m, status: { ...m.status, stunned: false } } : m
+                    m.uid === minion.uid ? { ...m, status: clearStatusKind(m.status, "stunned") } : m
                   ),
                 }
               : p
@@ -2409,36 +2930,77 @@ export function applyGameAction(
             updatedAt: now,
           };
         }
-        const dmg = info?.attack ?? 1;
-        if (dmg > 0 && owner.status.tough) {
+        drawVillainousBoost();
+        const dmg = (info?.attack ?? 1) + villainousBoost;
+        const mPiercing = hasPiercingKeyword(info);
+        let nextState: GameState;
+        if (dmg > 0 && owner.status.tough && !mPiercing) {
           const players = state.players.map((p) =>
             p.id === owner.id ? { ...p, status: { ...p.status, tough: false } } : p
           );
-          return {
+          nextState = {
             ...state,
+            villain: workingVillain,
             players,
-            log: pushLog(state.log, mName, `ataca ${owner.name} (${dmg}), però DUR absorbeix el dany!`),
+            log: pushLog(
+              workingLog,
+              mName,
+              `ataca ${owner.name} (${dmg}${villainousNote}), però DUR absorbeix el dany!`
+            ),
             updatedAt: now,
           };
+        } else {
+          const nextHp = Math.max(0, owner.hp - dmg);
+          nextState = evaluateGameOutcome(
+            {
+              ...state,
+              villain: workingVillain,
+              players: state.players.map((p) =>
+                p.id === owner.id
+                  ? {
+                      ...p,
+                      hp: nextHp,
+                      status: mPiercing ? { ...p.status, tough: false } : p.status,
+                    }
+                  : p
+              ),
+              log: pushLog(
+                workingLog,
+                mName,
+                `ataca ${owner.name} per ${dmg} de dany${villainousNote} (${nextHp}/${owner.maxHp} PV).`
+              ),
+              updatedAt: now,
+            },
+            catalog
+          );
         }
-        const nextHp = Math.max(0, owner.hp - dmg);
-        const nextState: GameState = {
-          ...state,
-          players: state.players.map((p) => (p.id === owner.id ? { ...p, hp: nextHp } : p)),
-          log: pushLog(state.log, mName, `ataca ${owner.name} per ${dmg} de dany (${nextHp}/${owner.maxHp} PV).`),
-          updatedAt: now,
-        };
-        return evaluateGameOutcome(nextState, catalog);
+
+        // A2. Hero Retaliate against Minion!
+        const updatedOwner = nextState.players.find((p) => p.id === owner.id);
+        if (updatedOwner && updatedOwner.hp > 0 && !hasRangedKeyword(info)) {
+          const heroRet = getHeroKeywords(updatedOwner, catalog).retaliate;
+          if (heroRet > 0) {
+            nextState = dealDamageToTarget(
+              nextState,
+              { kind: "minion", ownerPlayerId: owner.id, cardUid: minion.uid },
+              heroRet,
+              `${updatedOwner.name} (Represàlia ${heroRet})`,
+              catalog,
+              { ranged: true }
+            );
+          }
+        }
+        return nextState;
       }
 
       // Alter-Ego -> Minion Schemes
-      if (minion.status.confused) {
+      if (isStatusEffective(minion.status, "confused", mSteady)) {
         const players = state.players.map((p) =>
           p.id === owner.id
             ? {
                 ...p,
                 engagedMinions: p.engagedMinions.map((m) =>
-                  m.uid === minion.uid ? { ...m, status: { ...m.status, confused: false } } : m
+                  m.uid === minion.uid ? { ...m, status: clearStatusKind(m.status, "confused") } : m
                 ),
               }
             : p
@@ -2450,15 +3012,16 @@ export function applyGameAction(
           updatedAt: now,
         };
       }
-      const sch = info?.scheme ?? 1;
-      const nextThreat = state.villain.mainSchemeThreat + sch;
+      drawVillainousBoost();
+      const sch = (info?.scheme ?? 1) + villainousBoost;
+      const nextThreat = workingVillain.mainSchemeThreat + sch;
       const nextState: GameState = {
         ...state,
-        villain: { ...state.villain, mainSchemeThreat: nextThreat },
+        villain: { ...workingVillain, mainSchemeThreat: nextThreat },
         log: pushLog(
-          state.log,
+          workingLog,
           mName,
-          `conspira contra ${owner.name}: +${sch} amenaça al Pla Principal (${nextThreat}/${state.villain.mainSchemeThreshold}).`
+          `conspira contra ${owner.name}: +${sch} amenaça${villainousNote} al Pla Principal (${nextThreat}/${workingVillain.mainSchemeThreshold}).`
         ),
         updatedAt: now,
       };
@@ -2604,7 +3167,41 @@ export function applyGameAction(
       const nextVal = Math.max(0, targetInst[action.stat] + action.delta);
       const info = catalog.byCode.get(targetInst.code);
 
-      // Auto-defeat Minions when damage >= health!
+      // B1. Uses X auto-discard when last use counter hits 0!
+      if (
+        action.zone === "playArea" &&
+        action.stat === "counters" &&
+        action.delta < 0 &&
+        nextVal === 0 &&
+        getUsesCount(info) > 0 &&
+        !isPermanentCard(info) &&
+        action.playerId
+      ) {
+        const remaining = sourceArr.filter((c) => c.uid !== action.cardUid);
+        const cleaned: CardInstance = {
+          ...targetInst,
+          counters: 0,
+          exhausted: false,
+          damage: 0,
+          status: emptyStatus(),
+        };
+        return {
+          ...state,
+          players: state.players.map((p) =>
+            p.id === action.playerId
+              ? { ...p, playArea: remaining, discard: [cleaned, ...p.discard] }
+              : p
+          ),
+          log: pushLog(
+            state.log,
+            info?.name ?? "Carta",
+            "s'ha quedat sense usos (0) i es descarta automàticament."
+          ),
+          updatedAt: now,
+        };
+      }
+
+      // Auto-defeat Minions when damage >= health! (with B3. Victory Display!)
       if (
         action.zone === "engagedMinions" &&
         action.stat === "damage" &&
@@ -2619,23 +3216,33 @@ export function applyGameAction(
           exhausted: false,
           status: emptyStatus(),
         };
+        const vp = getVictoryPoints(info);
         const withoutMinion = setZoneArray(state, "engagedMinions", remaining, action.playerId);
         return {
           ...withoutMinion,
           villain: {
             ...state.villain,
-            encounterDiscard: [cleaned, ...state.villain.encounterDiscard],
+            victoryDisplay:
+              vp > 0
+                ? [...(state.villain.victoryDisplay ?? []), cleaned]
+                : state.villain.victoryDisplay ?? [],
+            encounterDiscard:
+              vp > 0
+                ? state.villain.encounterDiscard
+                : [cleaned, ...state.villain.encounterDiscard],
           },
           log: pushLog(
             state.log,
             info.name,
-            `ha arribat a ${nextVal}/${info.health} de dany → Sequaç derrotat (al descart d'encontres)!`
+            `ha arribat a ${nextVal}/${info.health} de dany → Sequaç derrotat${
+              vp > 0 ? ` (🏆 +${vp} pts a la Zona de Victòria!)` : " (al descart d'encontres)!"
+            }`
           ),
           updatedAt: now,
         };
       }
 
-      // Auto-complete Side Scheme when threat reaches 0 (when decrementing)
+      // Auto-complete Side Scheme when threat reaches 0 (with B3. Victory Display!)
       if (
         action.zone === "sideSchemes" &&
         action.stat === "threat" &&
@@ -2645,17 +3252,27 @@ export function applyGameAction(
       ) {
         const remaining = sourceArr.filter((c) => c.uid !== action.cardUid);
         const cleaned: CardInstance = { ...targetInst, threat: 0 };
+        const vp = getVictoryPoints(info);
         return {
           ...state,
           villain: {
             ...state.villain,
             sideSchemes: remaining,
-            encounterDiscard: [cleaned, ...state.villain.encounterDiscard],
+            victoryDisplay:
+              vp > 0
+                ? [...(state.villain.victoryDisplay ?? []), cleaned]
+                : state.villain.victoryDisplay ?? [],
+            encounterDiscard:
+              vp > 0
+                ? state.villain.encounterDiscard
+                : [cleaned, ...state.villain.encounterDiscard],
           },
           log: pushLog(
             state.log,
             info?.name ?? "Pla Secundari",
-            "ha arribat a 0 d'amenaça → Pla secundari derrotat i descartat!"
+            `ha arribat a 0 d'amenaça → Pla secundari derrotat${
+              vp > 0 ? ` (🏆 +${vp} pts a la Zona de Victòria!)` : " i descartat!"
+            }`
           ),
           updatedAt: now,
         };
@@ -2668,10 +3285,28 @@ export function applyGameAction(
     }
 
     case "TOGGLE_CARD_STATUS": {
-      const items = getZoneArray(state, action.zone, action.playerId).map((c) =>
-        c.uid === action.cardUid
-          ? { ...c, status: { ...c.status, [action.status]: !c.status[action.status] } }
-          : c
+      const source = getZoneArray(state, action.zone, action.playerId);
+      const target = source.find((c) => c.uid === action.cardUid);
+      if (!target) return state;
+      const info = catalog.byCode.get(target.code);
+      const res = toggleStatusSmart(target.status, action.status, {
+        isStalwart: hasStalwartKeyword(info),
+        isSteady: hasSteadyKeyword(info),
+      });
+      if (res.blockedByStalwart) {
+        return {
+          ...state,
+          log: pushLog(
+            state.log,
+            info?.name ?? "Carta",
+            "🛡️ Té Fermesa (Stalwart) i no pot quedar Atordit ni Confús!",
+            "system"
+          ),
+          updatedAt: now,
+        };
+      }
+      const items = source.map((c) =>
+        c.uid === action.cardUid ? { ...c, status: res.next } : c
       );
       return { ...setZoneArray(state, action.zone, items, action.playerId), updatedAt: now };
     }
@@ -2680,6 +3315,25 @@ export function applyGameAction(
       const sourceArr = getZoneArray(state, action.fromZone, action.playerId);
       const found = sourceArr.find((c) => c.uid === action.cardUid);
       if (!found) return state;
+      const foundInfo = catalog.byCode.get(found.code);
+
+      // B4. Protect Permanent cards from accidental discard!
+      if (
+        action.fromZone === "playArea" &&
+        action.toZone === "discard" &&
+        isPermanentCard(foundInfo)
+      ) {
+        return {
+          ...state,
+          log: pushLog(
+            state.log,
+            foundInfo?.name ?? "Carta",
+            "∞ Aquesta carta és Permanent i no pot abandonar el joc.",
+            "system"
+          ),
+          updatedAt: now,
+        };
+      }
 
       const without = sourceArr.filter((c) => c.uid !== action.cardUid);
       let nextState = setZoneArray(state, action.fromZone, without, action.playerId);
@@ -2799,18 +3453,30 @@ export function applyGameAction(
 
     case "TOGGLE_VILLAIN_STATUS": {
       if (!state.villain) return state;
-      const nextVal = !state.villain.status[action.status];
+      const vKw = getVillainKeywords(state.villain, catalog);
+      const res = toggleStatusSmart(state.villain.status, action.status, {
+        isStalwart: vKw.stalwart,
+        isSteady: vKw.steady,
+      });
+      if (res.blockedByStalwart) {
+        return {
+          ...state,
+          log: pushLog(
+            state.log,
+            state.villain.setName,
+            "🛡️ El vilà té Fermesa (Stalwart) i no pot quedar Atordit ni Confús!",
+            "system"
+          ),
+          updatedAt: now,
+        };
+      }
       return {
         ...state,
         villain: {
           ...state.villain,
-          status: { ...state.villain.status, [action.status]: nextVal },
+          status: res.next,
         },
-        log: pushLog(
-          state.log,
-          state.villain.setName,
-          `${nextVal ? "guanya" : "perd"} l'estat ${action.status}.`
-        ),
+        log: pushLog(state.log, state.villain.setName, `${res.labelDelta}.`),
         updatedAt: now,
       };
     }
@@ -2912,16 +3578,31 @@ export function applyGameAction(
       if (!state.villain) return state;
       let villain = state.villain;
       let log = state.log;
-      const players = state.players.map((p) => {
-        const res = drawTopEncounterCard(villain, log);
-        villain = res.villain;
-        log = res.log;
-        if (!res.card) return p;
+      const hazardExtra = countGlobalHazardIcons(state, catalog);
+      const numPlayers = Math.max(1, state.players.length);
+
+      // Deal 1 base card to each player + 1 extra card per Hazard icon starting from First Player!
+      const extraCounts = new Array<number>(numPlayers).fill(0);
+      for (let h = 0; h < hazardExtra; h++) {
+        const idx = (state.firstPlayerIndex + h) % numPlayers;
+        extraCounts[idx] += 1;
+      }
+
+      const players = state.players.map((p, idx) => {
+        const totalForPlayer = 1 + extraCounts[idx];
+        const dealt: CardInstance[] = [];
+        for (let i = 0; i < totalForPlayer; i++) {
+          const res = drawTopEncounterCard(villain, log);
+          villain = res.villain;
+          log = res.log;
+          if (res.card) dealt.push({ ...res.card, faceDown: true });
+        }
         return {
           ...p,
-          dealtEncounter: [...p.dealtEncounter, { ...res.card, faceDown: true }],
+          dealtEncounter: [...p.dealtEncounter, ...dealt],
         };
       });
+
       return {
         ...state,
         villain,
@@ -2929,7 +3610,9 @@ export function applyGameAction(
         log: pushLog(
           log,
           "Fase del Vilà",
-          `Pas 3: s'ha repartit 1 carta d'encontre cap per avall a cadascun dels ${players.length} jugadors.`,
+          `Pas 3: repartida 1 carta d'encontre a cada jugador${
+            hazardExtra > 0 ? ` + ${hazardExtra} extra per icona de Risc (☢️)!` : "."
+          }`,
           "phase"
         ),
         updatedAt: now,

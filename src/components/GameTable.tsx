@@ -43,7 +43,12 @@ import type {
   StatusTokens,
 } from "@/types/marvel";
 import {
+  countGlobalAmplifyIcons,
+  countGlobalHazardIcons,
   emptyResourcePool,
+  getHeroKeywords,
+  getMissingTeamUpCharacters,
+  getVillainKeywords,
   poolTotal,
   type AttackTarget,
   type CardZone,
@@ -57,8 +62,16 @@ import {
   getEventFormRestriction,
   getResourceBonusHint,
   getResourceValueForTarget,
+  getRetaliateValue,
+  getStatusCount,
+  getVictoryPoints,
   hasCrisisIcon,
   hasGuardKeyword,
+  hasPatrolKeyword,
+  hasRestrictedKeyword,
+  hasVillainousKeyword,
+  isPermanentCard,
+  isStatusEffective,
   type CardCatalogIndex,
 } from "@/lib/cards";
 import { saveGameSnapshot } from "@/lib/saveGames";
@@ -251,6 +264,18 @@ export function GameTable({
   const pendingAttackerGuardMinion = pendingAttackerPlayer?.engagedMinions.find((m) =>
     hasGuardKeyword(catalog.byCode.get(m.code))
   );
+  const pendingAttackerPatrolMinion = pendingAttackerPlayer?.engagedMinions.find((m) =>
+    hasPatrolKeyword(catalog.byCode.get(m.code))
+  );
+  const mainSchemeBlockedByRule = Boolean(crisisSchemeInPlay || pendingAttackerPatrolMinion);
+  const villainKw = getVillainKeywords(villain, catalog);
+  const globalHazards = countGlobalHazardIcons(state, catalog);
+  const globalAmplifies = countGlobalAmplifyIcons(state, catalog);
+  const victoryCards = villain.victoryDisplay ?? [];
+  const totalVictoryPoints = victoryCards.reduce(
+    (sum, ci) => sum + getVictoryPoints(catalog.byCode.get(ci.code)),
+    0
+  );
   const isPickingAttackTarget = pendingTarget?.kind === "attack";
   const isPickingThwartTarget = pendingTarget?.kind === "thwart";
 
@@ -297,8 +322,8 @@ export function GameTable({
   };
 
   const initiateHeroAttack = (player: PlayerState, idCard?: CardData) => {
-    // If Stunned or no minions in play, resolve in 1 click without target picker
-    if (player.status.stunned || allMinionsInPlay.length === 0) {
+    const heroSteady = getHeroKeywords(player, catalog).steady;
+    if (isStatusEffective(player.status, "stunned", heroSteady) || allMinionsInPlay.length === 0) {
       onDispatch({
         type: "HERO_BASIC_ACTION",
         playerId: player.id,
@@ -317,7 +342,8 @@ export function GameTable({
   };
 
   const initiateHeroThwart = (player: PlayerState, idCard?: CardData) => {
-    if (player.status.confused || villain.sideSchemes.length === 0) {
+    const heroSteady = getHeroKeywords(player, catalog).steady;
+    if (isStatusEffective(player.status, "confused", heroSteady) || villain.sideSchemes.length === 0) {
       onDispatch({
         type: "HERO_BASIC_ACTION",
         playerId: player.id,
@@ -391,30 +417,46 @@ export function GameTable({
   const renderStatusToggles = (
     status: StatusTokens,
     onToggle: (s: keyof StatusTokens) => void,
-    compact = false
+    compact = false,
+    opts?: { isStalwart?: boolean; isSteady?: boolean }
   ) => (
-    <div className="flex items-center gap-1">
+    <div className="flex items-center gap-1 flex-wrap">
       {(
         [
           ["tough", "Dur", "bg-amber-500/25 border-amber-400 text-amber-200"],
           ["stunned", "Atordit", "bg-emerald-500/25 border-emerald-400 text-emerald-200"],
           ["confused", "Confús", "bg-purple-500/25 border-purple-400 text-purple-200"],
         ] as const
-      ).map(([key, label, activeCls]) => (
-        <button
-          key={key}
-          onClick={() => onToggle(key)}
-          className={`${
-            compact ? "px-1.5 py-0.5 text-[9px]" : "px-2 py-0.5 text-[10px]"
-          } rounded-md border font-bold uppercase transition cursor-pointer ${
-            status[key]
-              ? activeCls
-              : "bg-slate-900/70 border-slate-700/80 text-slate-500 hover:text-slate-300"
-          }`}
-        >
-          {compact ? label[0] : label}
-        </button>
-      ))}
+      ).map(([key, label, activeCls]) => {
+        const isStunOrConf = key === "stunned" || key === "confused";
+        const blocked = Boolean(opts?.isStalwart && isStunOrConf);
+        const cnt = isStunOrConf ? getStatusCount(status, key) : status.tough ? 1 : 0;
+        const suffix = opts?.isSteady && isStunOrConf && cnt > 0 ? ` ${cnt}/2` : "";
+        return (
+          <button
+            key={key}
+            disabled={blocked}
+            onClick={() => onToggle(key)}
+            title={
+              blocked
+                ? "Fermesa (Stalwart): immune a Atordit i Confús"
+                : opts?.isSteady && isStunOrConf
+                ? "Tesón (Steady): requereix 2 fitxes per anul·lar activació"
+                : undefined
+            }
+            className={`${
+              compact ? "px-1.5 py-0.5 text-[9px]" : "px-2 py-0.5 text-[10px]"
+            } rounded-md border font-bold uppercase transition cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
+              cnt > 0
+                ? activeCls
+                : "bg-slate-900/70 border-slate-700/80 text-slate-500 hover:text-slate-300"
+            }`}
+          >
+            {compact ? label[0] : label}
+            {suffix}
+          </button>
+        );
+      })}
     </div>
   );
 
@@ -654,18 +696,24 @@ export function GameTable({
                 ) : (
                   <>
                     <button
-                      disabled={Boolean(crisisSchemeInPlay)}
+                      disabled={mainSchemeBlockedByRule}
                       onClick={() => confirmThwartTarget({ kind: "mainScheme" })}
                       className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 text-xs font-black cursor-pointer"
                       title={
                         crisisSchemeInPlay
                           ? "Bloquejat per un Pla Secundari amb Crisi"
+                          : pendingAttackerPatrolMinion
+                          ? "Bloquejat per un sequaç amb Patrulla enfrontat a tu"
                           : "Intervenir al Pla Principal"
                       }
                     >
                       📋 Pla Principal: {mainSchemeCard?.name ?? "Principal"} (⚡{" "}
                       {villain.mainSchemeThreat}/{villain.mainSchemeThreshold})
-                      {crisisSchemeInPlay ? " · ⚠️ Bloquejat per Crisi" : ""}
+                      {crisisSchemeInPlay
+                        ? " · ⚠️ Bloquejat per Crisi"
+                        : pendingAttackerPatrolMinion
+                        ? " · 🚓 Bloquejat per Patrulla"
+                        : ""}
                     </button>
 
                     {villain.sideSchemes.map((ss) => {
@@ -752,10 +800,45 @@ export function GameTable({
                     <h2 className="text-xl font-black text-white leading-tight">
                       {villainCard?.name ?? villain.setName}
                     </h2>
-                    <div className="flex items-center gap-3 text-xs font-bold text-slate-300 mt-0.5">
+                    <div className="flex items-center gap-3 text-xs font-bold text-slate-300 mt-0.5 flex-wrap">
                       <span>PLA: {villainCard?.scheme ?? "?"}</span>
                       <span>ATC: {villainCard?.attack ?? "?"}</span>
+                      {villainKw.retaliate > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/50 text-[10px] text-rose-200" title="Represàlia: torna aquest dany a l'atacant si sobreviu">
+                          💥 Represàlia {villainKw.retaliate}
+                        </span>
+                      )}
+                      {villainKw.stalwart && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-[10px] text-amber-200" title="Fermesa: immune a Atordit i Confús">
+                          🛡️ Ferm
+                        </span>
+                      )}
+                      {!villainKw.stalwart && villainKw.steady && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-[10px] text-sky-200" title="Tesón: requereix 2 fitxes d'Atordit o Confús">
+                          🛡️ Tesón
+                        </span>
+                      )}
                     </div>
+                    {(globalHazards > 0 || globalAmplifies > 0) && (
+                      <div className="flex flex-wrap gap-1.5 mt-1">
+                        {globalHazards > 0 && (
+                          <span
+                            className="px-1.5 py-0.5 rounded bg-orange-500/20 border border-orange-400/50 text-[10px] font-black text-orange-200"
+                            title="Icones de Risc en joc: +1 carta d'encontre addicional a la Fase del Vilà"
+                          >
+                            ☢️ +{globalHazards} Risc
+                          </span>
+                        )}
+                        {globalAmplifies > 0 && (
+                          <span
+                            className="px-1.5 py-0.5 rounded bg-purple-500/20 border border-purple-400/50 text-[10px] font-black text-purple-200"
+                            title="Icones d'Amplificació en joc: +1 ★ extra a cada carta d'Impuls"
+                          >
+                            🔊 +{globalAmplifies} ★ Amplificació
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Villain HP */}
@@ -792,8 +875,11 @@ export function GameTable({
                     </div>
                   </div>
 
-                  {renderStatusToggles(villain.status, (s) =>
-                    onDispatch({ type: "TOGGLE_VILLAIN_STATUS", status: s })
+                  {renderStatusToggles(
+                    villain.status,
+                    (s) => onDispatch({ type: "TOGGLE_VILLAIN_STATUS", status: s }),
+                    false,
+                    { isStalwart: villainKw.stalwart, isSteady: villainKw.steady }
                   )}
                 </div>
               </div>
@@ -807,13 +893,13 @@ export function GameTable({
                     landscape
                     showBackSide={villain.mainSchemeFlipped}
                     className={
-                      isPickingThwartTarget && !crisisSchemeInPlay
+                      isPickingThwartTarget && !mainSchemeBlockedByRule
                         ? "ring-4 ring-amber-400 shadow-amber-400/50 scale-[1.03]"
                         : ""
                     }
                     onMouseEnter={() => mainSchemeCard && setHoverCard(mainSchemeCard)}
                     onClick={() => {
-                      if (isPickingThwartTarget && !crisisSchemeInPlay) {
+                      if (isPickingThwartTarget && !mainSchemeBlockedByRule) {
                         confirmThwartTarget({ kind: "mainScheme" });
                       } else if (mainSchemeCard) {
                         setModalCard(mainSchemeCard);
@@ -998,6 +1084,21 @@ export function GameTable({
                         className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-amber-900/50 text-[10px] font-bold text-amber-300 cursor-pointer"
                       >
                         Barrejar (+1 ⏩)
+                      </button>
+                    )}
+                    {victoryCards.length > 0 && (
+                      <button
+                        onClick={() =>
+                          setPileModal({
+                            title: `Zona de Victòria (${totalVictoryPoints} pts · ${victoryCards.length} cartes)`,
+                            zone: "victoryDisplay",
+                            cards: victoryCards,
+                          })
+                        }
+                        className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-[10px] font-black text-amber-200 cursor-pointer"
+                        title="Cartes derrotades amb Victòria X (no tornen mai al maço d'encontres)"
+                      >
+                        🏆 Victòria ({totalVictoryPoints})
                       </button>
                     )}
                   </div>
@@ -1451,13 +1552,20 @@ export function GameTable({
                           </div>
                         </div>
 
-                        {renderStatusToggles(player.status, (s) =>
-                          onDispatch({
-                            type: "TOGGLE_PLAYER_STATUS",
-                            playerId: player.id,
-                            status: s,
-                          })
-                        )}
+                        {(() => {
+                          const hKw = getHeroKeywords(player, catalog);
+                          return renderStatusToggles(
+                            player.status,
+                            (s) =>
+                              onDispatch({
+                                type: "TOGGLE_PLAYER_STATUS",
+                                playerId: player.id,
+                                status: s,
+                              }),
+                            false,
+                            { isStalwart: hKw.stalwart, isSteady: hKw.steady }
+                          );
+                        })()}
 
                         {/* Stats summary */}
                         <div className="flex flex-wrap gap-1 text-[10px] font-bold text-slate-300">
@@ -1624,6 +1732,9 @@ export function GameTable({
                             const maxHp = info?.health ?? 3;
                             const remHp = Math.max(0, maxHp - m.damage);
                             const isGuard = hasGuardKeyword(info);
+                            const isPatrol = hasPatrolKeyword(info);
+                            const mRet = getRetaliateValue(info);
+                            const isVillainous = hasVillainousKeyword(info);
                             return (
                               <div key={m.uid} className="flex flex-col items-center gap-1">
                                 <CardVisual
@@ -1655,10 +1766,29 @@ export function GameTable({
                                     }
                                   }}
                                 />
-                                {isGuard && (
-                                  <span className="px-1.5 py-0.5 rounded bg-orange-500/25 border border-orange-400/60 text-[9px] font-black text-orange-200">
-                                    🛡️ GUÀRDIA
-                                  </span>
+                                {(isGuard || isPatrol || mRet > 0 || isVillainous) && (
+                                  <div className="flex flex-wrap justify-center gap-0.5 max-w-[90px]">
+                                    {isGuard && (
+                                      <span className="px-1 py-0.5 rounded bg-orange-500/25 border border-orange-400/60 text-[8px] font-black text-orange-200" title="Guàrdia: bloqueja atacar el Vilà">
+                                        🛡️ GUÀRDIA
+                                      </span>
+                                    )}
+                                    {isPatrol && (
+                                      <span className="px-1 py-0.5 rounded bg-amber-500/25 border border-amber-400/60 text-[8px] font-black text-amber-200" title="Patrulla: bloqueja intervenir al Pla Principal">
+                                        🚓 PATRULLA
+                                      </span>
+                                    )}
+                                    {mRet > 0 && (
+                                      <span className="px-1 py-0.5 rounded bg-rose-500/25 border border-rose-400/60 text-[8px] font-black text-rose-200" title={`Represàlia ${mRet}`}>
+                                        💥 REP {mRet}
+                                      </span>
+                                    )}
+                                    {isVillainous && (
+                                      <span className="px-1 py-0.5 rounded bg-purple-500/25 border border-purple-400/60 text-[8px] font-black text-purple-200" title="Infame: rep 1 carta d'Impuls en activar-se">
+                                        ★ INFAME
+                                      </span>
+                                    )}
+                                  </div>
                                 )}
                                 <div className="text-[10px] font-bold text-rose-300">
                                   PV: {remHp}/{maxHp}
@@ -1764,20 +1894,37 @@ export function GameTable({
                         const allyCount = player.playArea.filter(
                           (c) => catalog.byCode.get(c.code)?.type_code === "ally"
                         ).length;
+                        const restrictedCount = player.playArea.filter((c) =>
+                          hasRestrictedKeyword(catalog.byCode.get(c.code))
+                        ).length;
                         return (
-                          <div className="flex items-center justify-between gap-2 mb-2">
+                          <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
                             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                               Zona de Joc — Aliats, Suports i Millores ({player.playArea.length})
                             </span>
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                allyCount > 3
-                                  ? "bg-red-600/30 border border-red-500/60 text-red-200"
-                                  : "bg-slate-800 text-slate-300"
-                              }`}
-                            >
-                              Aliats: {allyCount}/3
-                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {restrictedCount > 0 && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    restrictedCount > 2
+                                      ? "bg-red-600/30 border border-red-500/60 text-red-200"
+                                      : "bg-amber-500/15 border border-amber-400/40 text-amber-200"
+                                  }`}
+                                  title="Màxim 2 cartes Restringides en joc per jugador"
+                                >
+                                  🔒 Restringides: {restrictedCount}/2
+                                </span>
+                              )}
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  allyCount > 3
+                                    ? "bg-red-600/30 border border-red-500/60 text-red-200"
+                                    : "bg-slate-800 text-slate-300"
+                                }`}
+                              >
+                                Aliats: {allyCount}/3
+                              </span>
+                            </div>
                           </div>
                         );
                       })()}
@@ -1924,21 +2071,30 @@ export function GameTable({
                                   >
                                     <Eye className="w-3 h-3" />
                                   </button>
-                                  <button
-                                    onClick={() =>
-                                      onDispatch({
-                                        type: "MOVE_CARD",
-                                        fromZone: "playArea",
-                                        toZone: "discard",
-                                        playerId: player.id,
-                                        cardUid: pc.uid,
-                                      })
-                                    }
-                                    className="p-1 rounded bg-slate-800 hover:bg-red-900/60 text-slate-400 hover:text-red-200 cursor-pointer"
-                                    title="Descartar"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </button>
+                                  {isPermanentCard(info) ? (
+                                    <span
+                                      className="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/40 text-[9px] font-black text-indigo-200"
+                                      title="Permanent: aquesta carta no pot abandonar el joc"
+                                    >
+                                      ∞
+                                    </span>
+                                  ) : (
+                                    <button
+                                      onClick={() =>
+                                        onDispatch({
+                                          type: "MOVE_CARD",
+                                          fromZone: "playArea",
+                                          toZone: "discard",
+                                          playerId: player.id,
+                                          cardUid: pc.uid,
+                                        })
+                                      }
+                                      className="p-1 rounded bg-slate-800 hover:bg-red-900/60 text-slate-400 hover:text-red-200 cursor-pointer"
+                                      title="Descartar"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  )}
                                 </div>
                               </div>
                             );
@@ -2274,6 +2430,8 @@ export function GameTable({
                       const blockedByForm =
                         (formReq === "hero" && controlledPlayer.isAlterEgo) ||
                         (formReq === "alter_ego" && !controlledPlayer.isAlterEgo);
+                      const missingTeamUp = getMissingTeamUpCharacters(state, info, catalog);
+                      const blockedByTeamUp = missingTeamUp.length > 0;
 
                       return (
                         <div
@@ -2376,7 +2534,7 @@ export function GameTable({
                             <div className="flex items-center gap-1">
                               {!isResourceCard && (
                                 <button
-                                  disabled={blockedByForm}
+                                  disabled={blockedByForm || blockedByTeamUp}
                                   onClick={() => startPlayCard(hc, info)}
                                   className="px-2 py-0.5 rounded bg-emerald-600/80 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-[10px] font-bold text-white cursor-pointer"
                                   title={
@@ -2384,6 +2542,8 @@ export function GameTable({
                                       ? formReq === "hero"
                                         ? "Aquesta carta requereix forma d'Heroi"
                                         : "Aquesta carta requereix forma d'Alter-Ego"
+                                      : blockedByTeamUp
+                                      ? `Carta d'Aliança: falten en joc ${missingTeamUp.join(", ")}`
                                       : "Jugar carta (o arrossega-la a la Zona de Joc)"
                                   }
                                 >
@@ -2391,6 +2551,8 @@ export function GameTable({
                                     ? formReq === "hero"
                                       ? "Heroi"
                                       : "Alter-Ego"
+                                    : blockedByTeamUp
+                                    ? "Aliança"
                                     : `Jugar${info?.cost ? ` (${info.cost})` : ""}`}
                                 </button>
                               )}
@@ -2703,6 +2865,12 @@ export function GameTable({
         }
         onDismiss={() => onDispatch({ type: "DISMISS_REVEALED_ENCOUNTER" })}
         onDeployNemesis={(pid) => onDispatch({ type: "DEPLOY_NEMESIS", playerId: pid })}
+        onTriggerSurge={(pid) =>
+          onDispatch({ type: "DRAW_AND_REVEAL_ENCOUNTER", actorPlayerId: pid })
+        }
+        onTriggerQuickstrike={(pid, minionUid) =>
+          onDispatch({ type: "ACTIVATE_MINION", ownerPlayerId: pid, cardUid: minionUid })
+        }
       />
 
       {/* CARD INSPECTOR MODAL */}
