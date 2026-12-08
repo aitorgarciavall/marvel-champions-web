@@ -1,0 +1,453 @@
+import type { CardData, PlayerAspect } from "@/types/marvel";
+
+export function getCardImageUrl(card: CardData | undefined, back = false): string | null {
+  if (!card) return null;
+  const src = back ? card.backimagesrc : card.imagesrc;
+  if (!src) return null;
+  if (src.startsWith("http")) return src;
+  return `https://marvelcdb.com${src}`;
+}
+
+export function cleanCardText(text?: string | null): string {
+  if (!text) return "";
+  return text
+    .replace(/<span[^>]*class="[^"]*icon-energy[^"]*"[^>]*><\/span>/gi, "⚡")
+    .replace(/<span[^>]*class="[^"]*icon-physical[^"]*"[^>]*><\/span>/gi, "✊")
+    .replace(/<span[^>]*class="[^"]*icon-mental[^"]*"[^>]*><\/span>/gi, "🧠")
+    .replace(/<span[^>]*class="[^"]*icon-wild[^"]*"[^>]*><\/span>/gi, "✨")
+    .replace(/<span[^>]*class="[^"]*icon-(?:star|boost)[^"]*"[^>]*><\/span>/gi, "★")
+    .replace(/<span[^>]*class="[^"]*icon-acceleration[^"]*"[^>]*><\/span>/gi, "⏩")
+    .replace(/<span[^>]*class="[^"]*icon-crisis[^"]*"[^>]*><\/span>/gi, "⚠️")
+    .replace(/<span[^>]*class="[^"]*icon-hazard[^"]*"[^>]*><\/span>/gi, "☢️")
+    .replace(/<span[^>]*class="[^"]*icon-per_hero[^"]*"[^>]*><\/span>/gi, "👤")
+    .replace(/<span[^>]*class="[^"]*icon-unique[^"]*"[^>]*><\/span>/gi, "✦")
+    .replace(/<\/p>\s*<p>/gi, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/\[energy\]/gi, "⚡")
+    .replace(/\[physical\]/gi, "✊")
+    .replace(/\[mental\]/gi, "🧠")
+    .replace(/\[wild\]/gi, "✨")
+    .replace(/\[star\]/gi, "★")
+    .replace(/\[boost\]/gi, "★")
+    .replace(/\[acceleration\]/gi, "⏩")
+    .replace(/\[crisis\]/gi, "⚠️")
+    .replace(/\[hazard\]/gi, "☢️")
+    .replace(/\[per_hero\]/gi, "👤")
+    .replace(/\[unique\]/gi, "✦")
+    .replace(/\[\[([^\]]+)\]\]/g, "$1")
+    .trim();
+}
+
+export interface HeroOption {
+  code: string;
+  alterEgoCode: string;
+  name: string;
+  alterEgoName: string;
+  setCode: string;
+  packName: string;
+  imagesrc?: string | null;
+  health: number;
+  handSize: number;
+  colors?: string[];
+}
+
+export interface VillainOption {
+  setCode: string;
+  name: string;
+  packName: string;
+  stages: CardData[];
+  mainSchemes: CardData[];
+  encounterCount: number;
+  previewImage?: string | null;
+}
+
+export interface ModularOption {
+  setCode: string;
+  name: string;
+  packName: string;
+  cardCount: number;
+  previewImage?: string | null;
+}
+
+export interface CardCatalogIndex {
+  byCode: Map<string, CardData>;
+  heroes: HeroOption[];
+  villains: VillainOption[];
+  modulars: ModularOption[];
+}
+
+export function buildCatalogIndex(cards: CardData[]): CardCatalogIndex {
+  const byCode = new Map<string, CardData>();
+  for (const c of cards) {
+    byCode.set(c.code, c);
+  }
+
+  // Heroes: group by card_set_code to avoid duplicate promo printings
+  const heroMap = new Map<string, HeroOption>();
+  for (const c of cards) {
+    if (c.type_code === "hero" && c.card_set_code && !heroMap.has(c.card_set_code)) {
+      const linked = c.linked_to_code ? byCode.get(c.linked_to_code) : undefined;
+      heroMap.set(c.card_set_code, {
+        code: c.code,
+        alterEgoCode: linked?.code ?? c.linked_to_code ?? c.code,
+        name: c.name,
+        alterEgoName: linked?.name ?? c.linked_to_name ?? c.name,
+        setCode: c.card_set_code,
+        packName: c.pack_name,
+        imagesrc: c.imagesrc,
+        health: c.health ?? 10,
+        handSize: c.hand_size ?? 5,
+        colors: c.colors,
+      });
+    }
+  }
+
+  // Villains: group by card_set_code where card_set_type_name_code === 'villain'
+  const villainGroups = new Map<string, CardData[]>();
+  for (const c of cards) {
+    if (c.card_set_type_name_code === "villain" && c.card_set_code) {
+      const list = villainGroups.get(c.card_set_code) ?? [];
+      list.push(c);
+      villainGroups.set(c.card_set_code, list);
+    }
+  }
+
+  const villains: VillainOption[] = [];
+  for (const [setCode, setCards] of villainGroups.entries()) {
+    const stages = setCards
+      .filter((c) => c.type_code === "villain")
+      .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+    // Prefer single non-a/b main schemes or 'b' side schemes, deduplicate by stage number
+    const rawMainSchemes = setCards
+      .filter((c) => c.type_code === "main_scheme")
+      .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+
+    // MarvelCDB often has both "01097" (double_sided) AND "01097a"/"01097b" split cards; prefer the canonical base code without a/b suffix if available
+    const baseMainSchemes = rawMainSchemes.filter((c) => !/[ab]$/i.test(c.code));
+    const mainSchemes = baseMainSchemes.length > 0 ? baseMainSchemes : rawMainSchemes.filter((c) => /b$/i.test(c.code) || rawMainSchemes.length === 1);
+
+    if (stages.length === 0 || mainSchemes.length === 0) continue;
+
+    const encounterCount = setCards
+      .filter((c) => c.type_code !== "villain" && c.type_code !== "main_scheme")
+      .reduce((acc, c) => acc + (c.quantity || 1), 0);
+
+    villains.push({
+      setCode,
+      name: stages[0].card_set_name || stages[0].name,
+      packName: stages[0].pack_name,
+      stages,
+      mainSchemes,
+      encounterCount,
+      previewImage: stages[0].imagesrc,
+    });
+  }
+
+  // Sort Core Set villains first (Rhino, Klaw, Ultron), then chronologically by first stage code
+  const coreOrder: Record<string, number> = { rhino: 1, klaw: 2, ultron: 3 };
+  villains.sort((a, b) => {
+    const ao = coreOrder[a.setCode] ?? 999;
+    const bo = coreOrder[b.setCode] ?? 999;
+    if (ao !== bo) return ao - bo;
+    return (a.stages[0]?.code ?? "").localeCompare(b.stages[0]?.code ?? "");
+  });
+
+  // Modular sets
+  const modGroups = new Map<string, CardData[]>();
+  for (const c of cards) {
+    if (c.card_set_type_name_code === "modular" && c.card_set_code) {
+      const list = modGroups.get(c.card_set_code) ?? [];
+      list.push(c);
+      modGroups.set(c.card_set_code, list);
+    }
+  }
+
+  const modulars: ModularOption[] = [];
+  for (const [setCode, setCards] of modGroups.entries()) {
+    const cardCount = setCards.reduce((acc, c) => acc + (c.quantity || 1), 0);
+    modulars.push({
+      setCode,
+      name: setCards[0].card_set_name || setCode,
+      packName: setCards[0].pack_name,
+      cardCount,
+      previewImage: setCards[0].imagesrc,
+    });
+  }
+
+  const modOrder: Record<string, number> = {
+    bomb_scare: 1,
+    masters_of_evil: 2,
+    under_attack: 3,
+    legions_of_hydra: 4,
+    the_doomsday_chair: 5,
+  };
+  modulars.sort((a, b) => {
+    const ao = modOrder[a.setCode] ?? 999;
+    const bo = modOrder[b.setCode] ?? 999;
+    if (ao !== bo) return ao - bo;
+    return a.name.localeCompare(b.name);
+  });
+
+  // Sort heroes: Core set first, then by code
+  const heroes = Array.from(heroMap.values()).sort((a, b) => a.code.localeCompare(b.code));
+
+  return { byCode, heroes, villains, modulars };
+}
+
+/**
+ * Builds a valid ~40-card Marvel Champions deck for any Hero + Aspect:
+ * 1. All 15 Hero signature cards (from card_set_code, excluding hero, alter_ego, obligation, nemesis)
+ * 2. Core basic staples (Energy, Genius, Strength, Avengers Mansion, Helicarrier, Nick Fury, Mockingbird)
+ * 3. Aspect cards from the chosen aspect up to 40 total cards!
+ */
+export function buildAutoDeckSlots(
+  cards: CardData[],
+  byCode: Map<string, CardData>,
+  heroCode: string,
+  aspect: PlayerAspect
+): Record<string, number> {
+  const hero = byCode.get(heroCode);
+  const slots: Record<string, number> = {};
+  if (!hero) return slots;
+
+  const setCode = hero.card_set_code;
+  const playableTypes = new Set(["ally", "event", "support", "upgrade", "resource", "player_side_scheme"]);
+
+  // 1. Hero signature cards
+  let total = 0;
+  for (const c of cards) {
+    if (
+      c.card_set_code === setCode &&
+      c.faction_code === "hero" &&
+      playableTypes.has(c.type_code) &&
+      !/[b]$/i.test(c.code)
+    ) {
+      const qty = Math.min(c.quantity || 1, c.deck_limit || 3);
+      slots[c.code] = qty;
+      total += qty;
+    }
+  }
+
+  // 2. Classic Core Set basic staples (Energy, Genius, Strength, Mockingbird, Nick Fury, Avengers Mansion, Helicarrier)
+  const basicStaples: [string, number][] = [
+    ["01088", 1], // Energy
+    ["01089", 1], // Genius
+    ["01090", 1], // Strength
+    ["01083", 1], // Mockingbird
+    ["01084", 1], // Nick Fury
+    ["01091", 1], // Avengers Mansion
+    ["01092", 1], // Helicarrier
+    ["01093", 1], // First Aid
+  ];
+  for (const [code, qty] of basicStaples) {
+    if (byCode.has(code) && !slots[code]) {
+      slots[code] = qty;
+      total += qty;
+    }
+  }
+
+  // 3. Fill remaining slots up to 40 with cards from the selected aspect (preferring Core & early packs with images)
+  const aspectCandidates = cards
+    .filter(
+      (c) =>
+        c.faction_code === aspect &&
+        !c.card_set_code &&
+        playableTypes.has(c.type_code) &&
+        c.imagesrc
+    )
+    .sort((a, b) => a.code.localeCompare(b.code));
+
+  for (const c of aspectCandidates) {
+    if (total >= 40) break;
+    if (slots[c.code]) continue;
+    const maxCopy = c.is_unique ? 1 : Math.min(2, c.deck_limit || 3);
+    const add = Math.min(maxCopy, 40 - total);
+    if (add > 0) {
+      slots[c.code] = add;
+      total += add;
+    }
+  }
+
+  return slots;
+}
+
+export const CORE_STARTER_PRESETS: {
+  label: string;
+  heroCode: string;
+  aspect: PlayerAspect;
+  description: string;
+}[] = [
+  {
+    label: "Spider-Man (Justícia)",
+    heroCode: "01001a",
+    aspect: "justice",
+    description: "Àgil, controla l'amenaça i roba cartes quan el vilà ataca.",
+  },
+  {
+    label: "Captain Marvel (Lideratge)",
+    heroCode: "01010a",
+    aspect: "leadership",
+    description: "Generació d'energia massiva, aliats i atacs devastadors.",
+  },
+  {
+    label: "She-Hulk (Agressivitat)",
+    heroCode: "01019a",
+    aspect: "aggression",
+    description: "Dany brutal i canvis constants entre Jennifer Walters i She-Hulk.",
+  },
+  {
+    label: "Iron Man (Agressivitat)",
+    heroCode: "01029a",
+    aspect: "aggression",
+    description: "Construeix l'armadura peça a peça fins dominar la partida.",
+  },
+  {
+    label: "Black Panther (Protecció)",
+    heroCode: "01040a",
+    aspect: "protection",
+    description: "Resistent, contraatacs i combos de Wakanda Forever!",
+  },
+];
+
+export const ASPECT_LABELS: Record<PlayerAspect, { name: string; color: string; bg: string; border: string }> = {
+  justice: {
+    name: "Justícia",
+    color: "text-amber-300",
+    bg: "bg-amber-500/15",
+    border: "border-amber-400/50",
+  },
+  aggression: {
+    name: "Agressivitat",
+    color: "text-red-300",
+    bg: "bg-red-500/15",
+    border: "border-red-500/50",
+  },
+  leadership: {
+    name: "Lideratge",
+    color: "text-sky-300",
+    bg: "bg-sky-500/15",
+    border: "border-sky-400/50",
+  },
+  protection: {
+    name: "Protecció",
+    color: "text-emerald-300",
+    bg: "bg-emerald-500/15",
+    border: "border-emerald-400/50",
+  },
+};
+
+export interface CardResourceCount {
+  energy: number;
+  physical: number;
+  mental: number;
+  wild: number;
+  total: number;
+}
+
+export function getCardResources(card?: CardData): CardResourceCount {
+  if (!card) return { energy: 0, physical: 0, mental: 0, wild: 0, total: 0 };
+  const energy = card.resource_energy ?? 0;
+  const physical = card.resource_physical ?? 0;
+  const mental = card.resource_mental ?? 0;
+  const wild = card.resource_wild ?? 0;
+  return { energy, physical, mental, wild, total: energy + physical + mental + wild };
+}
+
+/**
+ * Calculates how many resources `paymentCard` generates when paying for `targetCard`.
+ * Handles double-resource cards (Energy, Genius, Strength, Vibranium) AND
+ * "The Power of Justice/Aggression/Leadership/Protection/All of Us" aspect doubling!
+ */
+export function getResourceValueForTarget(
+  paymentCard?: CardData,
+  targetCard?: CardData
+): { count: number; doubledByAspect: boolean } {
+  const base = getCardResources(paymentCard);
+  if (!paymentCard || !targetCard) {
+    return { count: base.total, doubledByAspect: false };
+  }
+  const realName = (paymentCard.real_name || paymentCard.name).toLowerCase();
+  const isPowerOfAspect =
+    realName.startsWith("the power of ") &&
+    paymentCard.faction_code === targetCard.faction_code;
+  const isPowerInAll =
+    realName === "the power in all of us" && targetCard.faction_code === "basic";
+
+  if ((isPowerOfAspect || isPowerInAll) && base.total > 0) {
+    return { count: base.total * 2, doubledByAspect: true };
+  }
+  return { count: base.total, doubledByAspect: false };
+}
+
+export function hasGuardKeyword(card?: CardData): boolean {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  return /\bGuard\b|\bGuardia\b/i.test(txt);
+}
+
+export function hasCrisisIcon(card?: CardData): boolean {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  return /\[crisis\]|icon-crisis|Crisis Icon|icono de Crisis/i.test(txt);
+}
+
+export function hasToughnessKeyword(card?: CardData): boolean {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  return /\bToughness\b|\bDureza\b/i.test(txt);
+}
+
+export function hasWhenDefeatedEffect(card?: CardData): boolean {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  return /When Defeated|Cuando se derrote|Cuando sea derrotad/i.test(txt);
+}
+
+export function hasWhenRevealedEffect(card?: CardData): boolean {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  return /When Revealed|Cuando se revel|Al revelarse/i.test(txt);
+}
+
+export function hasOverkillKeyword(card?: CardData): boolean {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  return /\bOverkill\b|\bBrutalidad\b/i.test(txt);
+}
+
+export function hasPiercingKeyword(card?: CardData): boolean {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  return /\bPiercing\b|\bPenetrante\b/i.test(txt);
+}
+
+export function isShadowOfThePastCard(card?: CardData): boolean {
+  if (!card) return false;
+  if (card.code === "01190") return true;
+  const rn = (card.real_name || card.name).toLowerCase();
+  return rn.includes("shadow of the past") || rn.includes("sombras del pasado");
+}
+
+/**
+ * Checks whether an Event card can ONLY be played in Hero or Alter-Ego form.
+ * (Upgrades/Supports/Allies can generally be played in either form unless explicitly restricted.)
+ */
+export function getEventFormRestriction(card?: CardData): "hero" | "alter_ego" | null {
+  if (!card || card.type_code !== "event") return null;
+  const txt = `${card.real_text ?? ""} ${card.text ?? ""}`;
+  const hasHeroOnly = /\bHero (?:Action|Interrupt|Response)\b|Acci[oó]n de H[eé]roe|Interrupci[oó]n de H[eé]roe|Respuesta de H[eé]roe/i.test(txt);
+  const hasAlterOnly = /\bAlter-Ego (?:Action|Interrupt|Response)\b|Acci[oó]n de Alter ego|Interrupci[oó]n de Alter ego|Respuesta de Alter ego/i.test(txt);
+  if (hasHeroOnly && !hasAlterOnly) return "hero";
+  if (hasAlterOnly && !hasHeroOnly) return "alter_ego";
+  return null;
+}
+
+/**
+ * Detects whether a card has a bonus/requirement tied to spending a specific resource type.
+ */
+export function getResourceBonusHint(card?: CardData): string | null {
+  if (!card) return null;
+  const txt = card.text || card.real_text || "";
+  if (!/recurso|resource|pagado|paid using|spend a/i.test(txt)) return null;
+  const icons: string[] = [];
+  if (/\[energy\]|icon-energy/i.test(txt)) icons.push("⚡ Energia");
+  if (/\[physical\]|icon-physical/i.test(txt)) icons.push("✊ Físic");
+  if (/\[mental\]|icon-mental/i.test(txt)) icons.push("🧠 Mental");
+  if (/\[wild\]|icon-wild/i.test(txt)) icons.push("✨ Comodí");
+  if (icons.length === 0) return null;
+  return `Efecte relacionat amb: ${icons.join(" / ")}`;
+}

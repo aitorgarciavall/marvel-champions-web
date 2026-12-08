@@ -1,0 +1,211 @@
+export interface CardData {
+  code: string;
+  name: string;
+  real_name?: string | null;
+  subname?: string | null;
+  pack_code: string;
+  pack_name: string;
+  type_code: string;
+  type_name: string;
+  faction_code: string;
+  faction_name: string;
+  card_set_code?: string | null;
+  card_set_name?: string | null;
+  card_set_type_name_code?: string | null;
+  linked_to_code?: string | null;
+  linked_to_name?: string | null;
+  position?: number;
+  set_position?: number | null;
+  cost?: number | null;
+  quantity: number;
+  deck_limit?: number | null;
+  hand_size?: number | null;
+  health?: number | null;
+  health_per_hero?: boolean;
+  thwart?: number | null;
+  thwart_cost?: number | null;
+  attack?: number | null;
+  attack_cost?: number | null;
+  defense?: number | null;
+  recover?: number | null;
+  scheme?: number | null;
+  boost?: number | null;
+  threat?: number | null;
+  base_threat?: number | null;
+  base_threat_fixed?: boolean;
+  escalation_threat?: number | null;
+  escalation_threat_fixed?: boolean;
+  stage?: string | null;
+  resource_energy?: number | null;
+  resource_physical?: number | null;
+  resource_mental?: number | null;
+  resource_wild?: number | null;
+  traits?: string | null;
+  real_traits?: string | null;
+  text?: string | null;
+  real_text?: string | null;
+  back_text?: string | null;
+  flavor?: string | null;
+  double_sided?: boolean;
+  is_unique?: boolean;
+  imagesrc?: string | null;
+  backimagesrc?: string | null;
+  colors?: string[];
+}
+
+export interface StatusTokens {
+  stunned: boolean;
+  confused: boolean;
+  tough: boolean;
+}
+
+export interface CardInstance {
+  uid: string;
+  code: string;
+  exhausted: boolean;
+  faceDown: boolean;
+  flipped?: boolean; // e.g., Hero <-> Alter-Ego or Main Scheme A <-> B
+  damage: number;
+  threat: number;
+  counters: number;
+  status: StatusTokens;
+  ownerId?: string;
+}
+
+export type PlayerAspect = "justice" | "aggression" | "leadership" | "protection";
+
+export interface PlayerDeckChoice {
+  heroCode: string; // e.g. "01001a"
+  aspect: PlayerAspect;
+  deckName: string;
+  marvelcdbId?: number;
+  slots?: Record<string, number>; // explicit card code -> qty
+}
+
+export interface ResourcePool {
+  energy: number;
+  physical: number;
+  mental: number;
+  wild: number;
+}
+
+export interface PlayerState {
+  id: string;
+  name: string;
+  isHost?: boolean;
+  connected: boolean;
+  heroCode: string;
+  alterEgoCode: string;
+  isAlterEgo: boolean;
+  flippedThisRound: boolean;
+  nemesisTriggered?: boolean;
+  identityExhausted: boolean;
+  hp: number;
+  maxHp: number;
+  status: StatusTokens;
+  resourcePool: ResourcePool;
+  deck: CardInstance[];
+  hand: CardInstance[];
+  discard: CardInstance[];
+  playArea: CardInstance[]; // allies, supports, upgrades
+  engagedMinions: CardInstance[]; // minions engaged with this player
+  dealtEncounter: CardInstance[]; // facedown encounter cards dealt to this player
+  obligations: CardInstance[];
+  deckName: string;
+  aspect: PlayerAspect;
+}
+
+export interface VillainState {
+  setCode: string;
+  setName: string;
+  difficulty: "standard" | "expert";
+  modularCode: string;
+  modularName: string;
+  villainStages: string[]; // ordered card codes e.g. ["01094", "01095"]
+  currentStageIndex: number;
+  hp: number;
+  maxHp: number;
+  status: StatusTokens;
+  attachments: CardInstance[];
+  boostCards: CardInstance[];
+  mainSchemeStages: string[]; // ordered card codes
+  currentMainSchemeIndex: number;
+  mainSchemeFlipped: boolean; // false = 1B (front play side), true = 1A (setup side)
+  mainSchemeThreat: number;
+  mainSchemeThreshold: number;
+  accelerationTokens: number;
+  sideSchemes: CardInstance[];
+  environments: CardInstance[];
+  encounterDeck: CardInstance[];
+  encounterDiscard: CardInstance[];
+}
+
+export interface GameLogEntry {
+  id: string;
+  timestamp: number;
+  actor: string;
+  message: string;
+  kind: "action" | "chat" | "phase" | "system";
+}
+
+export interface LobbyPlayer {
+  id: string;
+  name: string;
+  isHost: boolean;
+  ready: boolean;
+  deckChoice: PlayerDeckChoice;
+}
+
+export interface ScenarioConfig {
+  villainSetCode: string;
+  difficulty: "standard" | "expert";
+  modularSetCode: string;
+}
+
+export interface VillainActivationState {
+  id: string;
+  targetPlayerId: string;
+  kind: "attack" | "scheme";
+  baseValue: number;
+  boostCardUids: string[];
+  defenseMode: "undefended" | "hero" | "ally";
+  defenderPlayerId?: string;
+  defenderAllyUid?: string;
+  extraModifier: number; // manual +/- adjustment for attachments/cards
+}
+
+export interface RevealedEncounterAlert {
+  id: string;
+  code: string;
+  playerId: string;
+  playerName: string;
+  isShadowOfThePast?: boolean;
+}
+
+export interface CustomSavedDeck {
+  id: string;
+  name: string;
+  heroCode: string;
+  aspect: PlayerAspect;
+  slots: Record<string, number>;
+  updatedAt: number;
+}
+
+export interface GameState {
+  roomId: string;
+  status: "lobby" | "playing";
+  outcome: "ongoing" | "victory" | "defeat";
+  outcomeReason?: string;
+  round: number;
+  phase: "player" | "villain";
+  firstPlayerIndex: number;
+  scenario: ScenarioConfig;
+  lobbyPlayers: LobbyPlayer[];
+  players: PlayerState[];
+  villain: VillainState | null;
+  pendingActivation?: VillainActivationState | null;
+  lastRevealedEncounter?: RevealedEncounterAlert | null;
+  pendingHandTrim?: string[];
+  log: GameLogEntry[];
+  updatedAt: number;
+}
