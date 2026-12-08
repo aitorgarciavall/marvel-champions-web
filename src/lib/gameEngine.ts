@@ -245,6 +245,7 @@ export type GameAction =
   | { type: "FLIP_MAIN_SCHEME" }
   | { type: "ADVANCE_MAIN_SCHEME" }
   | { type: "DEAL_ENCOUNTER_TO_PLAYER"; targetPlayerId: string; count?: number }
+  | { type: "DEAL_ENCOUNTER_TO_ALL" }
   | { type: "DEAL_BOOST_TO_VILLAIN" }
   | { type: "REVEAL_BOOST_CARD"; cardUid: string }
   | { type: "DISCARD_ALL_BOOSTS" }
@@ -2902,6 +2903,34 @@ export function applyGameAction(
           log,
           "Encontre",
           `reparteix ${dealt.length} carta(es) d'encontre cap per avall a ${target?.name ?? "jugador"}.`
+        ),
+        updatedAt: now,
+      };
+    }
+
+    case "DEAL_ENCOUNTER_TO_ALL": {
+      if (!state.villain) return state;
+      let villain = state.villain;
+      let log = state.log;
+      const players = state.players.map((p) => {
+        const res = drawTopEncounterCard(villain, log);
+        villain = res.villain;
+        log = res.log;
+        if (!res.card) return p;
+        return {
+          ...p,
+          dealtEncounter: [...p.dealtEncounter, { ...res.card, faceDown: true }],
+        };
+      });
+      return {
+        ...state,
+        villain,
+        players,
+        log: pushLog(
+          log,
+          "Fase del Vilà",
+          `Pas 3: s'ha repartit 1 carta d'encontre cap per avall a cadascun dels ${players.length} jugadors.`,
+          "phase"
         ),
         updatedAt: now,
       };

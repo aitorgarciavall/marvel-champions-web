@@ -66,6 +66,7 @@ import { CardVisual } from "@/components/CardVisual";
 import { CardInspectorModal } from "@/components/CardInspectorModal";
 import { VillainActivationBanner } from "@/components/VillainActivationBanner";
 import { RevealedEncounterModal } from "@/components/RevealedEncounterModal";
+import { PhaseReferenceBar } from "@/components/PhaseReferenceBar";
 import {
   GuidedPracticeBar,
   type PracticeProgress,
@@ -175,6 +176,7 @@ export function GameTable({
           action.type === "DEAL_BOOST_TO_VILLAIN" ||
           action.type === "DRAW_AND_REVEAL_ENCOUNTER" ||
           action.type === "DEAL_ENCOUNTER_TO_PLAYER" ||
+          action.type === "DEAL_ENCOUNTER_TO_ALL" ||
           action.type === "REVEAL_ENCOUNTER_CARD" ||
           action.type === "VILLAIN_ACTIVATE"
         ) {
@@ -554,6 +556,13 @@ export function GameTable({
           )}
         </div>
       </header>
+
+      {/* DISCREET PHASE REFERENCE STRIP (PLAYER PHASE / VILLAIN PHASE) */}
+      <PhaseReferenceBar
+        state={state}
+        controlledPlayerId={controlledPlayer.id}
+        onDispatch={onDispatch}
+      />
 
       {/* MAIN CONTENT + RIGHT SIDEBAR */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
