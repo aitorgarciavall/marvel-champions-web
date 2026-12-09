@@ -49,6 +49,7 @@ import {
   countGlobalAmplifyIcons,
   countGlobalHazardIcons,
   emptyResourcePool,
+  getEffectiveHeroStats,
   getHeroKeywords,
   getMissingTeamUpCharacters,
   getVillainKeywords,
@@ -60,8 +61,11 @@ import {
 } from "@/lib/gameEngine";
 import {
   cleanCardText,
+  getCardCostReductionAbility,
   getCardImageUrl,
+  getCardResourceAbility,
   getCardResources,
+  getCardStatModifiers,
   getEventFormRestriction,
   getResourceBonusHint,
   getResourceValueForTarget,
@@ -342,6 +346,7 @@ export function GameTable({
 
   const initiateHeroAttack = (player: PlayerState, idCard?: CardData) => {
     const heroSteady = getHeroKeywords(player, catalog).steady;
+    const eff = getEffectiveHeroStats(player, catalog);
     if (isStatusEffective(player.status, "stunned", heroSteady) || allMinionsInPlay.length === 0) {
       onDispatch({
         type: "HERO_BASIC_ACTION",
@@ -356,12 +361,13 @@ export function GameTable({
       playerId: player.id,
       kind: "attack",
       label: idCard?.name ?? player.name,
-      power: idCard?.attack ?? 2,
+      power: eff.attack,
     });
   };
 
   const initiateHeroThwart = (player: PlayerState, idCard?: CardData) => {
     const heroSteady = getHeroKeywords(player, catalog).steady;
+    const eff = getEffectiveHeroStats(player, catalog);
     if (isStatusEffective(player.status, "confused", heroSteady) || villain.sideSchemes.length === 0) {
       onDispatch({
         type: "HERO_BASIC_ACTION",
@@ -376,11 +382,12 @@ export function GameTable({
       playerId: player.id,
       kind: "thwart",
       label: idCard?.name ?? player.name,
-      power: idCard?.thwart ?? 1,
+      power: eff.thwart,
     });
   };
 
   const initiateAllyAttack = (player: PlayerState, ally: CardInstance, info?: CardData) => {
+    const eff = getEffectiveHeroStats(player, catalog);
     if (ally.status.stunned || allMinionsInPlay.length === 0) {
       onDispatch({
         type: "ALLY_ACTION",
@@ -397,11 +404,12 @@ export function GameTable({
       cardUid: ally.uid,
       kind: "attack",
       label: info?.name ?? "Aliat",
-      power: info?.attack ?? 1,
+      power: Math.max(0, (info?.attack ?? 1) + eff.allyAttackBonus),
     });
   };
 
   const initiateAllyThwart = (player: PlayerState, ally: CardInstance, info?: CardData) => {
+    const eff = getEffectiveHeroStats(player, catalog);
     if (ally.status.confused || villain.sideSchemes.length === 0) {
       onDispatch({
         type: "ALLY_ACTION",
@@ -418,7 +426,7 @@ export function GameTable({
       cardUid: ally.uid,
       kind: "thwart",
       label: info?.name ?? "Aliat",
-      power: info?.thwart ?? 1,
+      power: Math.max(0, (info?.thwart ?? 1) + eff.allyThwartBonus),
     });
   };
 
@@ -1526,6 +1534,9 @@ export function GameTable({
               const otherIdCard = catalog.byCode.get(
                 player.isAlterEgo ? player.heroCode : player.alterEgoCode
               );
+              const eff = getEffectiveHeroStats(player, catalog);
+              const idResAbility = getCardResourceAbility(idCard);
+              const idCostAbility = getCardCostReductionAbility(idCard);
               const editable = canControl(player.id);
               const isFocused = player.id === controlledPlayer.id;
               const hpPct = player.maxHp > 0 ? Math.min(100, (player.hp / player.maxHp) * 100) : 0;
@@ -1552,7 +1563,10 @@ export function GameTable({
                         {idCard?.name} ({player.isAlterEgo ? "Alter-Ego" : "Heroi"})
                       </span>
                       <span className="text-[11px] text-slate-400">
-                        · Mà: {player.hand.length}/{idCard?.hand_size ?? 5}
+                        · Mà: {player.hand.length}/
+                        <span className={eff.bonusHandSize > 0 ? "text-emerald-300 font-black" : ""}>
+                          {eff.handSize}
+                        </span>
                       </span>
                       {state.epicAreasEnabled && (
                         <select
@@ -1703,7 +1717,7 @@ export function GameTable({
                               </div>
                             )}
 
-                            {/* 1-Click Basic Hero / Alter-Ego Actions */}
+                            {/* 1-Click Basic Hero / Alter-Ego Actions (with automatic passive bonuses!) */}
                             {player.isAlterEgo ? (
                               <button
                                 disabled={player.identityExhausted}
@@ -1715,26 +1729,47 @@ export function GameTable({
                                   })
                                 }
                                 className="w-full flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/50 disabled:opacity-35 border border-emerald-500/40 text-[10px] font-bold text-emerald-200 cursor-pointer"
+                                title={
+                                  eff.bonusRecover > 0
+                                    ? `REC ${eff.baseRecover} + ${eff.bonusRecover} de millores`
+                                    : "Recuperar PV"
+                                }
                               >
-                                <Heart className="w-3 h-3" /> Recuperar (+{idCard?.recover ?? 3})
+                                <Heart className="w-3 h-3" /> Recuperar (+{eff.recover})
                               </button>
                             ) : (
                               <div className="grid grid-cols-3 gap-1 w-full">
                                 <button
                                   disabled={player.identityExhausted}
                                   onClick={() => initiateHeroThwart(player, idCard)}
-                                  className="px-1 py-1 rounded bg-amber-500/25 hover:bg-amber-500/45 disabled:opacity-35 border border-amber-400/40 text-[9px] font-black text-amber-200 cursor-pointer"
-                                  title="Intervenir al Pla Principal o a un Pla Secundari (comprova Confús i Crisi)"
+                                  className={`px-1 py-1 rounded disabled:opacity-35 border text-[9px] font-black cursor-pointer ${
+                                    eff.bonusThwart > 0
+                                      ? "bg-amber-500/40 hover:bg-amber-500/60 border-emerald-400 text-white"
+                                      : "bg-amber-500/25 hover:bg-amber-500/45 border-amber-400/40 text-amber-200"
+                                  }`}
+                                  title={
+                                    eff.bonusThwart !== 0
+                                      ? `INT ${eff.baseThwart} ${eff.bonusThwart > 0 ? "+" : ""}${eff.bonusThwart} (millores en joc)`
+                                      : "Intervenir al Pla Principal o a un Pla Secundari"
+                                  }
                                 >
-                                  INT {idCard?.thwart ?? 1}
+                                  INT {eff.thwart}
                                 </button>
                                 <button
                                   disabled={player.identityExhausted}
                                   onClick={() => initiateHeroAttack(player, idCard)}
-                                  className="px-1 py-1 rounded bg-red-600/30 hover:bg-red-600/50 disabled:opacity-35 border border-red-500/40 text-[9px] font-black text-red-200 cursor-pointer"
-                                  title="Atacar el Vilà o un Sequaç (comprova Atordit, Dur i Guàrdia)"
+                                  className={`px-1 py-1 rounded disabled:opacity-35 border text-[9px] font-black cursor-pointer ${
+                                    eff.bonusAttack > 0
+                                      ? "bg-red-600/50 hover:bg-red-500/70 border-emerald-400 text-white"
+                                      : "bg-red-600/30 hover:bg-red-600/50 border-red-500/40 text-red-200"
+                                  }`}
+                                  title={
+                                    eff.bonusAttack !== 0
+                                      ? `ATC ${eff.baseAttack} ${eff.bonusAttack > 0 ? "+" : ""}${eff.bonusAttack} (millores en joc)`
+                                      : "Atacar el Vilà o un Sequaç"
+                                  }
                                 >
-                                  ATC {idCard?.attack ?? 2}
+                                  ATC {eff.attack}
                                 </button>
                                 <button
                                   disabled={player.identityExhausted}
@@ -1745,13 +1780,73 @@ export function GameTable({
                                       kind: "defend",
                                     })
                                   }
-                                  className="px-1 py-1 rounded bg-emerald-600/25 hover:bg-emerald-600/45 disabled:opacity-35 border border-emerald-400/40 text-[9px] font-black text-emerald-200 cursor-pointer"
-                                  title="Esgotar per defensar"
+                                  className={`px-1 py-1 rounded disabled:opacity-35 border text-[9px] font-black cursor-pointer ${
+                                    eff.bonusDefense > 0
+                                      ? "bg-emerald-600/45 hover:bg-emerald-500/65 border-emerald-300 text-white"
+                                      : "bg-emerald-600/25 hover:bg-emerald-600/45 border-emerald-400/40 text-emerald-200"
+                                  }`}
+                                  title={
+                                    eff.bonusDefense !== 0
+                                      ? `DEF ${eff.baseDefense} ${eff.bonusDefense > 0 ? "+" : ""}${eff.bonusDefense} (millores en joc)`
+                                      : "Esgotar per defensar"
+                                  }
                                 >
-                                  DEF {idCard?.defense ?? 2}
+                                  DEF {eff.defense}
                                 </button>
                               </div>
                             )}
+
+                            {/* Identity Resource Ability button (Peter Parker +1 🧠, Venom +1 ✨, Jubilee +1 ✨...) */}
+                            {idResAbility && (() => {
+                              const iconMap = { energy: "⚡", physical: "✊", mental: "🧠", wild: "✨" } as const;
+                              const icon = iconMap[idResAbility.resource].repeat(idResAbility.amount);
+                              const used = Boolean(
+                                (idResAbility.oncePerRound && player.identityAbilityUsedThisRound) ||
+                                  (idResAbility.requiresExhaust && player.identityExhausted)
+                              );
+                              return (
+                                <button
+                                  disabled={used}
+                                  onClick={() =>
+                                    onDispatch({
+                                      type: "USE_RESOURCE_ABILITY",
+                                      playerId: player.id,
+                                      source: "identity",
+                                    })
+                                  }
+                                  className="w-full px-2 py-1 rounded-lg bg-amber-500/25 hover:bg-amber-500/45 disabled:opacity-40 disabled:cursor-not-allowed border border-amber-400/60 text-[10px] font-black text-amber-200 cursor-pointer"
+                                  title={`Habilitat de recurs de ${idCard?.name}: genera ${icon} a la reserva${idResAbility.oncePerRound ? " (1/ronda)" : ""}`}
+                                >
+                                  {used ? `✓ Recurs usat` : `+${idResAbility.amount} ${icon} Recurs`}
+                                </button>
+                              );
+                            })()}
+
+                            {/* Identity Cost Reduction button (Steve Rogers -1 Aliat, Magik, Shuri...) */}
+                            {idCostAbility && (() => {
+                              const used = Boolean(
+                                (idCostAbility.oncePerRound && player.identityAbilityUsedThisRound) ||
+                                  (idCostAbility.requiresExhaust && player.identityExhausted)
+                              );
+                              return (
+                                <button
+                                  disabled={used}
+                                  onClick={() =>
+                                    onDispatch({
+                                      type: "USE_COST_REDUCTION",
+                                      playerId: player.id,
+                                      source: "identity",
+                                    })
+                                  }
+                                  className="w-full px-2 py-1 rounded-lg bg-sky-500/25 hover:bg-sky-500/45 disabled:opacity-40 disabled:cursor-not-allowed border border-sky-400/60 text-[10px] font-black text-sky-200 cursor-pointer"
+                                  title={`Habilitat de ${idCard?.name}: -${idCostAbility.amount} cost (${idCostAbility.hint ?? "següent carta"})`}
+                                >
+                                  {used
+                                    ? `✓ Descompte usat`
+                                    : `🏷️ -${idCostAbility.amount} Cost (${idCostAbility.hint})`}
+                                </button>
+                              );
+                            })()}
                           </div>
                         )}
                       </div>
@@ -1812,19 +1907,59 @@ export function GameTable({
                           );
                         })()}
 
-                        {/* Stats summary */}
+                        {/* Stats summary (with live passive upgrade bonuses!) */}
                         <div className="flex flex-wrap gap-1 text-[10px] font-bold text-slate-300">
-                          {idCard?.thwart != null && (
-                            <span className="px-1.5 py-0.5 rounded bg-slate-800">INT {idCard.thwart}</span>
+                          {!player.isAlterEgo && (
+                            <>
+                              <span
+                                className={`px-1.5 py-0.5 rounded ${
+                                  eff.bonusThwart > 0
+                                    ? "bg-emerald-500/20 border border-emerald-400/50 text-emerald-200"
+                                    : "bg-slate-800"
+                                }`}
+                              >
+                                INT {eff.thwart}
+                                {eff.bonusThwart !== 0
+                                  ? ` (${eff.bonusThwart > 0 ? "+" : ""}${eff.bonusThwart})`
+                                  : ""}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded ${
+                                  eff.bonusAttack > 0
+                                    ? "bg-emerald-500/20 border border-emerald-400/50 text-emerald-200"
+                                    : "bg-slate-800"
+                                }`}
+                              >
+                                ATC {eff.attack}
+                                {eff.bonusAttack !== 0
+                                  ? ` (${eff.bonusAttack > 0 ? "+" : ""}${eff.bonusAttack})`
+                                  : ""}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded ${
+                                  eff.bonusDefense > 0
+                                    ? "bg-emerald-500/20 border border-emerald-400/50 text-emerald-200"
+                                    : "bg-slate-800"
+                                }`}
+                              >
+                                DEF {eff.defense}
+                                {eff.bonusDefense !== 0
+                                  ? ` (${eff.bonusDefense > 0 ? "+" : ""}${eff.bonusDefense})`
+                                  : ""}
+                              </span>
+                            </>
                           )}
-                          {idCard?.attack != null && (
-                            <span className="px-1.5 py-0.5 rounded bg-slate-800">ATC {idCard.attack}</span>
-                          )}
-                          {idCard?.defense != null && (
-                            <span className="px-1.5 py-0.5 rounded bg-slate-800">DEF {idCard.defense}</span>
-                          )}
-                          {idCard?.recover != null && (
-                            <span className="px-1.5 py-0.5 rounded bg-slate-800">REC {idCard.recover}</span>
+                          {player.isAlterEgo && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded ${
+                                eff.bonusRecover > 0
+                                  ? "bg-emerald-500/20 border border-emerald-400/50 text-emerald-200"
+                                  : "bg-slate-800"
+                              }`}
+                            >
+                              REC {eff.recover}
+                              {eff.bonusRecover > 0 ? ` (+${eff.bonusRecover})` : ""}
+                            </span>
                           )}
                           {otherIdCard && (
                             <span className="px-1.5 py-0.5 rounded bg-slate-950 text-slate-500">
@@ -2178,7 +2313,10 @@ export function GameTable({
                         setDropHover(null);
                         if (draggingCard?.from === "hand" && draggingCard.playerId === player.id) {
                           const info = catalog.byCode.get(draggingCard.code);
-                          const cost = info?.cost ?? 0;
+                          const cost = Math.max(
+                            0,
+                            (info?.cost ?? 0) - (player.nextCardCostDiscount ?? 0)
+                          );
                           const poolSum = poolTotal(player.resourcePool);
                           if (info && info.type_code !== "resource") {
                             if (cost === 0 || poolSum >= cost) {
@@ -2230,12 +2368,12 @@ export function GameTable({
                               )}
                               <span
                                 className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                  allyCount > 3
+                                  allyCount > eff.allyLimit
                                     ? "bg-red-600/30 border border-red-500/60 text-red-200"
                                     : "bg-slate-800 text-slate-300"
                                 }`}
                               >
-                                Aliats: {allyCount}/3
+                                Aliats: {allyCount}/{eff.allyLimit}
                               </span>
                             </div>
                           </div>
@@ -2250,6 +2388,20 @@ export function GameTable({
                           {player.playArea.map((pc) => {
                             const info = catalog.byCode.get(pc.code);
                             const isAlly = info?.type_code === "ally";
+                            const cMods = getCardStatModifiers(info);
+                            const cRes = getCardResourceAbility(info);
+                            const cCost = getCardCostReductionAbility(info);
+                            const modBadges: string[] = [];
+                            if (cMods.thwart) modBadges.push(`${cMods.thwart > 0 ? "+" : ""}${cMods.thwart} INT`);
+                            if (cMods.attack) modBadges.push(`${cMods.attack > 0 ? "+" : ""}${cMods.attack} ATC`);
+                            if (cMods.defense) modBadges.push(`${cMods.defense > 0 ? "+" : ""}${cMods.defense} DEF`);
+                            if (cMods.recover) modBadges.push(`${cMods.recover > 0 ? "+" : ""}${cMods.recover} REC`);
+                            if (cMods.maxHp) modBadges.push(`+${cMods.maxHp} PV`);
+                            if (cMods.handSize) modBadges.push(`+${cMods.handSize} Mà`);
+                            if (cMods.allyAttack) modBadges.push(`+${cMods.allyAttack} ATC Aliats`);
+                            if (cMods.allyThwart) modBadges.push(`+${cMods.allyThwart} INT Aliats`);
+                            if (cMods.allyMaxHp) modBadges.push(`+${cMods.allyMaxHp} PV Aliats`);
+                            if (cMods.allyLimit) modBadges.push(`+${cMods.allyLimit} Aliats`);
                             return (
                               <div
                                 key={pc.uid}
@@ -2293,7 +2445,7 @@ export function GameTable({
                                       className="px-1.5 py-0.5 rounded bg-amber-500/25 hover:bg-amber-500/45 disabled:opacity-35 text-[9px] font-black text-amber-200 cursor-pointer"
                                       title="Intervenir al Pla Principal o Pla Secundari (aplica dany derivat)"
                                     >
-                                      INT {info?.thwart ?? 1}
+                                      INT {Math.max(0, (info?.thwart ?? 1) + eff.allyThwartBonus)}
                                     </button>
                                     <button
                                       disabled={pc.exhausted}
@@ -2301,8 +2453,109 @@ export function GameTable({
                                       className="px-1.5 py-0.5 rounded bg-red-600/30 hover:bg-red-600/50 disabled:opacity-35 text-[9px] font-black text-red-200 cursor-pointer"
                                       title="Atacar el Vilà o un Sequaç (aplica dany derivat)"
                                     >
-                                      ATC {info?.attack ?? 1}
+                                      ATC {Math.max(0, (info?.attack ?? 1) + eff.allyAttackBonus)}
                                     </button>
+                                  </div>
+                                )}
+
+                                {/* Automatic Passive Stat Badges (e.g. Armored Vest +1 DEF, Combat Training +1 ATC) */}
+                                {modBadges.length > 0 && (
+                                  <div className="flex flex-wrap justify-center gap-0.5 max-w-[104px]">
+                                    {modBadges.map((b) => (
+                                      <span
+                                        key={b}
+                                        className="px-1 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[8px] font-black text-emerald-200"
+                                        title="Bonificació passiva aplicada automàticament"
+                                      >
+                                        {b}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {/* Automatic 1-Click Resource / Cost Reduction Buttons (Web-Shooter, Quincarrier, Helicarrier...) */}
+                                {editable && (cRes || cCost) && (
+                                  <div className="flex items-center justify-center gap-1 flex-wrap max-w-[104px]">
+                                    {cRes && (() => {
+                                      const iconMap = {
+                                        energy: "⚡",
+                                        physical: "✊",
+                                        mental: "🧠",
+                                        wild: "✨",
+                                      } as const;
+                                      const icon =
+                                        cRes.specialMode === "top_discard"
+                                          ? "♻️"
+                                          : cRes.specialMode === "weather_deck"
+                                          ? "🌦️"
+                                          : iconMap[cRes.resource].repeat(cRes.amount);
+                                      const wrongForm =
+                                        (cRes.formOnly === "hero" && player.isAlterEgo) ||
+                                        (cRes.formOnly === "alter_ego" && !player.isAlterEgo);
+                                      const disabled = Boolean(
+                                        (cRes.requiresExhaust && pc.exhausted) ||
+                                          (cRes.consumesUse && pc.counters <= 0) ||
+                                          wrongForm
+                                      );
+                                      return (
+                                        <button
+                                          disabled={disabled}
+                                          onClick={() =>
+                                            onDispatch({
+                                              type: "USE_RESOURCE_ABILITY",
+                                              playerId: player.id,
+                                              source: "playArea",
+                                              cardUid: pc.uid,
+                                            })
+                                          }
+                                          className="px-1.5 py-0.5 rounded bg-amber-500/30 hover:bg-amber-500/55 disabled:opacity-35 disabled:cursor-not-allowed border border-amber-400/60 text-[9px] font-black text-amber-100 cursor-pointer"
+                                          title={
+                                            wrongForm
+                                              ? cRes.formOnly === "hero"
+                                                ? "Requereix forma d'Heroi"
+                                                : "Requereix forma d'Alter-Ego"
+                                              : `Generar ${icon} a la reserva${
+                                                  cRes.restrictionHint
+                                                    ? ` (${cRes.restrictionHint})`
+                                                    : ""
+                                                }`
+                                          }
+                                        >
+                                          +{icon} Rec
+                                        </button>
+                                      );
+                                    })()}
+                                    {cCost && (() => {
+                                      const wrongForm =
+                                        (cCost.formOnly === "hero" && player.isAlterEgo) ||
+                                        (cCost.formOnly === "alter_ego" && !player.isAlterEgo);
+                                      const disabled = Boolean(
+                                        (cCost.requiresExhaust && pc.exhausted) || wrongForm
+                                      );
+                                      return (
+                                        <button
+                                          disabled={disabled}
+                                          onClick={() =>
+                                            onDispatch({
+                                              type: "USE_COST_REDUCTION",
+                                              playerId: player.id,
+                                              source: "playArea",
+                                              cardUid: pc.uid,
+                                            })
+                                          }
+                                          className="px-1.5 py-0.5 rounded bg-sky-500/30 hover:bg-sky-500/55 disabled:opacity-35 disabled:cursor-not-allowed border border-sky-400/60 text-[9px] font-black text-sky-100 cursor-pointer"
+                                          title={
+                                            wrongForm
+                                              ? cCost.formOnly === "hero"
+                                                ? "Requereix forma d'Heroi"
+                                                : "Requereix forma d'Alter-Ego"
+                                              : `Reduir cost en -${cCost.amount} (${cCost.hint ?? "següent carta"})`
+                                          }
+                                        >
+                                          -{cCost.amount} Cost
+                                        </button>
+                                      );
+                                    })()}
                                   </div>
                                 )}
                                 <div className="flex items-center gap-1">
@@ -2450,9 +2703,15 @@ export function GameTable({
 
           const playerPool = controlledPlayer.resourcePool ?? emptyResourcePool();
           const currentPoolTotal = poolTotal(playerPool);
+          const pendingDiscount = controlledPlayer.nextCardCostDiscount ?? 0;
 
           const effectiveCost = pendingTargetInfo
-            ? Math.max(0, (pendingTargetInfo.cost ?? 0) - (activePending?.costDiscount ?? 0))
+            ? Math.max(
+                0,
+                (pendingTargetInfo.cost ?? 0) -
+                  pendingDiscount -
+                  (activePending?.costDiscount ?? 0)
+              )
             : 0;
 
           const selectedPayTotal =
@@ -2471,7 +2730,7 @@ export function GameTable({
 
           const startPlayCard = (hc: CardInstance, info?: CardData) => {
             if (!info || info.type_code === "resource") return;
-            const cost = info.cost ?? 0;
+            const cost = Math.max(0, (info.cost ?? 0) - pendingDiscount);
             if (cost === 0 || currentPoolTotal >= cost) {
               onDispatch({
                 type: "PAY_AND_PLAY_CARD",
@@ -2508,13 +2767,8 @@ export function GameTable({
           const needsHandTrim = Boolean(
             state.pendingHandTrim?.includes(controlledPlayer.id)
           );
-          const controlledIdCard = catalog.byCode.get(
-            controlledPlayer.isAlterEgo
-              ? controlledPlayer.alterEgoCode
-              : controlledPlayer.heroCode
-          );
-          const maxHandAllowed =
-            controlledIdCard?.hand_size ?? (controlledPlayer.isAlterEgo ? 6 : 5);
+          const controlledEff = getEffectiveHeroStats(controlledPlayer, catalog);
+          const maxHandAllowed = controlledEff.handSize;
           const excessHandCount = Math.max(
             0,
             controlledPlayer.hand.length - maxHandAllowed
@@ -2691,6 +2945,12 @@ export function GameTable({
                         </button>
                       )}
                     </div>
+                  )}
+
+                  {pendingDiscount > 0 && (
+                    <span className="px-2 py-0.5 rounded-lg bg-sky-500/20 border border-sky-400/60 text-[10px] font-black text-sky-200">
+                      🏷️ -{pendingDiscount} Cost actiu
+                    </span>
                   )}
 
                   {!canControl(controlledPlayer.id) && (

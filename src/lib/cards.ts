@@ -696,3 +696,337 @@ export function isStatusEffective(
   const cnt = getStatusCount(status, kind);
   return isSteady ? cnt >= 2 : cnt >= 1;
 }
+
+// ============================================================================
+// AUTOMATIC CARD ABILITY PARSERS (Resources, Cost Reductions, Stat Modifiers)
+// ============================================================================
+
+export interface CardStatModifiers {
+  thwart: number;
+  attack: number;
+  defense: number;
+  recover: number;
+  maxHp: number;
+  handSize: number;
+  handSizeHeroOnly?: boolean;
+  allyThwart: number;
+  allyAttack: number;
+  allyMaxHp: number;
+  allyLimit: number;
+}
+
+export interface CardResourceAbility {
+  resource: "energy" | "physical" | "mental" | "wild";
+  amount: number;
+  requiresExhaust: boolean;
+  consumesUse: boolean;
+  discardsSelf: boolean;
+  selfDamage: number;
+  oncePerRound: boolean;
+  formOnly?: "hero" | "alter_ego";
+  restrictionHint?: string;
+  specialMode?: "top_discard" | "weather_deck";
+}
+
+export interface CardCostReductionAbility {
+  amount: number;
+  requiresExhaust: boolean;
+  discardsSelf: boolean;
+  oncePerRound: boolean;
+  formOnly?: "hero" | "alter_ego";
+  hint?: string;
+}
+
+function stripHtmlKeepIcons(text?: string | null): string {
+  if (!text) return "";
+  return text
+    .replace(/<span[^>]*class="[^"]*icon-energy[^"]*"[^>]*><\/span>/gi, "[energy]")
+    .replace(/<span[^>]*class="[^"]*icon-physical[^"]*"[^>]*><\/span>/gi, "[physical]")
+    .replace(/<span[^>]*class="[^"]*icon-mental[^"]*"[^>]*><\/span>/gi, "[mental]")
+    .replace(/<span[^>]*class="[^"]*icon-wild[^"]*"[^>]*><\/span>/gi, "[wild]")
+    .replace(/<\/p>\s*<p>/gi, ". ")
+    .replace(/<br\s*\/?>/gi, ". ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Parses unconditional passive stat bonuses (+THW, +ATK, +DEF, +REC, +HP, +hand size,
+ * +ally limit, +ally stats) from any in-play card (upgrade, support, weather, etc.).
+ */
+export function getCardStatModifiers(card?: CardData): CardStatModifiers {
+  const empty: CardStatModifiers = {
+    thwart: 0,
+    attack: 0,
+    defense: 0,
+    recover: 0,
+    maxHp: 0,
+    handSize: 0,
+    allyThwart: 0,
+    allyAttack: 0,
+    allyMaxHp: 0,
+    allyLimit: 0,
+  };
+  if (!card) return empty;
+  if (!["upgrade", "support", "ally"].includes(card.type_code)) return empty;
+
+  const en = stripHtmlKeepIcons(card.real_text || card.text);
+  if (!en) return empty;
+
+  // Ignore cards attached to enemies or to a single specific ally (not the hero)
+  if (/attach to an? (?:minion|enemy|villain|ally)/i.test(en)) return empty;
+
+  // Special case: Symbiote Suit ("+1 to each of its basic powers, +1 hand size, and +10 hit points")
+  if (/\+1 to each of (?:its|your) basic powers/i.test(en)) {
+    empty.thwart += 1;
+    empty.attack += 1;
+    empty.defense += 1;
+    empty.recover += 1;
+  }
+
+  // Ally limit bonus (Triskelion, Avengers Tower, Utopia)
+  const allyLimitMatch = en.match(/ally limit is increased by (\d+)/i);
+  if (allyLimitMatch && !/\bif\b/i.test(en.slice(0, en.indexOf(allyLimitMatch[0])))) {
+    empty.allyLimit += parseInt(allyLimitMatch[1], 10);
+  }
+
+  // Split into sentences and inspect only passive, non-triggered sentences
+  const sentences = en.split(/(?<=[.!])\s+/);
+  for (const s of sentences) {
+    // Skip triggered / temporary / conditional sentences (except "While in hero form")
+    if (/(?:Action|Interrupt|Response|Special|Resource):/i.test(s)) continue;
+    if (/until the end of|for this (?:attack|thwart|defense|activation)/i.test(s)) continue;
+    if (/\b(?:for each|if you|if all|if your|when you)\b/i.test(s)) continue;
+
+    const isWhileHero = /\bwhile\s+(?:you are\s+)?in hero form\b/i.test(s);
+    if (/\bwhile\b/i.test(s) && !isWhileHero) continue;
+
+    // Ally-wide aura (Boot Camp, Team Training, Innate Inspiration)
+    if (/(?:each ally you control|allies you control)\s+get/i.test(s)) {
+      for (const m of s.matchAll(/([+-]\d+)\s*(THW|ATK)\b/g)) {
+        const val = parseInt(m[1], 10);
+        if (m[2] === "THW") empty.allyThwart += val;
+        if (m[2] === "ATK") empty.allyAttack += val;
+      }
+      const hpM = s.match(/\+(\d+)\s*hit points?\b/i);
+      if (hpM) empty.allyMaxHp += parseInt(hpM[1], 10);
+      continue;
+    }
+
+    // For ally cards, only apply if it explicitly targets "your hero" / "you" (e.g. Helpful Bystander)
+    if (card.type_code === "ally" && !/\b(?:your hero|your identity|you get)\b/i.test(s)) {
+      continue;
+    }
+
+    // Hero / identity stat modifiers (+N or -N THW / ATK / DEF / REC)
+    for (const m of s.matchAll(/([+-]\d+)\s*(THW|ATK|DEF|REC)\b/g)) {
+      // Skip parenthetical conditional upgrades like "(+2 DEF if you have AERIAL)"
+      const idx = m.index ?? 0;
+      const before = s.slice(0, idx);
+      if (/\([^)]*$/.test(before)) continue;
+      const val = parseInt(m[1], 10);
+      if (m[2] === "THW") empty.thwart += val;
+      if (m[2] === "ATK") empty.attack += val;
+      if (m[2] === "DEF") empty.defense += val;
+      if (m[2] === "REC") empty.recover += val;
+    }
+
+    // Max Hit Points (+N hit points)
+    const hpM = s.match(/\+(\d+)\s*hit points?\b/i);
+    if (hpM && !/attached ally/i.test(s)) {
+      empty.maxHp += parseInt(hpM[1], 10);
+    }
+
+    // Hand Size (+N hand size)
+    const handM = s.match(/\+(\d+)\s*hand size\b/i);
+    if (handM) {
+      empty.handSize += parseInt(handM[1], 10);
+      if (isWhileHero) empty.handSizeHeroOnly = true;
+    }
+  }
+
+  return empty;
+}
+
+export function hasAnyStatModifiers(mods: CardStatModifiers): boolean {
+  return (
+    mods.thwart !== 0 ||
+    mods.attack !== 0 ||
+    mods.defense !== 0 ||
+    mods.recover !== 0 ||
+    mods.maxHp !== 0 ||
+    mods.handSize !== 0 ||
+    mods.allyThwart !== 0 ||
+    mods.allyAttack !== 0 ||
+    mods.allyMaxHp !== 0 ||
+    mods.allyLimit !== 0
+  );
+}
+
+/**
+ * Parses Resource-generating abilities from identities (Peter Parker, Venom, Jubilee...)
+ * and in-play supports/upgrades (Web-Shooter, Quincarrier, Super-Soldier Serum, X-Jet, etc.).
+ */
+export function getCardResourceAbility(card?: CardData): CardResourceAbility | null {
+  if (!card) return null;
+  if (!["hero", "alter_ego", "upgrade", "support", "ally"].includes(card.type_code)) {
+    return null;
+  }
+
+  const en = stripHtmlKeepIcons(card.real_text || card.text);
+  if (!en) return null;
+
+  // Must have a Resource trigger or generate resource sentence
+  const resIdx = en.search(/(?:Hero |Alter-Ego )?Resource:/i);
+  if (resIdx === -1) return null;
+
+  const clause = en.slice(resIdx);
+  if (!/\bgenerat(?:e|es)\b/i.test(clause)) return null;
+
+  // Ignore SP//dr Suit (requires choosing another Interface card) and Wonder Man Mr. Hollywood (overpay only)
+  if (/exhaust an? \[\[Interface\]\]|overpay/i.test(clause)) return null;
+
+  let formOnly: "hero" | "alter_ego" | undefined;
+  if (/^Hero Resource:/i.test(clause)) formOnly = "hero";
+  else if (/^Alter-Ego Resource:/i.test(clause)) formOnly = "alter_ego";
+  else if (card.type_code === "hero") formOnly = "hero";
+  else if (card.type_code === "alter_ego") formOnly = "alter_ego";
+
+  const requiresExhaust = /\bexhaust\b/i.test(clause);
+  const consumesUse =
+    /remove 1 .*? counter/i.test(clause) && getUsesCount(card) > 0;
+  const discardsSelf =
+    /\bdiscard\s+(?:this card|Resourceful|Jet Belt)/i.test(clause) && !requiresExhaust;
+  const dmgMatch = clause.match(/(?:take|deal)\s+(\d+)\s+damage/i);
+  const selfDamage = dmgMatch ? parseInt(dmgMatch[1], 10) : 0;
+  const oncePerRound = /limit once per (?:round|phase)/i.test(clause);
+
+  // Special modes: Pepper Potts (top discard) and Storm's Crown (weather deck)
+  if (/top card of your discard pile/i.test(clause)) {
+    return {
+      resource: "wild",
+      amount: 1,
+      requiresExhaust: true,
+      consumesUse: false,
+      discardsSelf: false,
+      selfDamage: 0,
+      oncePerRound,
+      formOnly,
+      specialMode: "top_discard",
+      restrictionHint: "Recursos del descart superior",
+    };
+  }
+  if (/printed on your \[\[Weather\]\]/i.test(clause)) {
+    return {
+      resource: "wild",
+      amount: 1,
+      requiresExhaust: true,
+      consumesUse: false,
+      discardsSelf: false,
+      selfDamage: 0,
+      oncePerRound,
+      formOnly,
+      specialMode: "weather_deck",
+      restrictionHint: "Recurs del Clima actiu",
+    };
+  }
+
+  // Extract generated resource type & count from the part after "generate"
+  const afterGen = clause.slice(clause.search(/\bgenerat(?:e|es)\b/i));
+  const firstSentence = afterGen.split(/[.!]/)[0] || afterGen;
+
+  let resource: "energy" | "physical" | "mental" | "wild" = "wild";
+  let amount = 1;
+  const iconMatches = [...firstSentence.matchAll(/\[(energy|physical|mental|wild)\]/gi)];
+  if (iconMatches.length > 0) {
+    resource = iconMatches[0][1].toLowerCase() as "energy" | "physical" | "mental" | "wild";
+    // Count consecutive identical icons like [wild][wild] (War Cry, Redirect Chi)
+    const doubleMatch = firstSentence.match(
+      /\[(energy|physical|mental|wild)\]\s*\[(energy|physical|mental|wild)\]/i
+    );
+    if (doubleMatch) amount = 2;
+  } else {
+    return null;
+  }
+
+  // Extract optional restriction hint ("for an Attack event", "for a Shield card", etc.)
+  let restrictionHint: string | undefined;
+  const forMatch = firstSentence.match(/\bfor\s+(?:an?\s+|your\s+)?([^.(]+)/i);
+  if (forMatch) {
+    restrictionHint = forMatch[1].replace(/\[\[|\]\]/g, "").trim();
+  }
+
+  return {
+    resource,
+    amount,
+    requiresExhaust,
+    consumesUse,
+    discardsSelf,
+    selfDamage,
+    oncePerRound,
+    formOnly,
+    restrictionHint,
+  };
+}
+
+/**
+ * Parses table/identity cost-reduction abilities (Helicarrier, Deft Focus, Steve Rogers,
+ * Avengers Tower, Team-Building Exercise, Nakia Bahadir, etc.).
+ */
+export function getCardCostReductionAbility(card?: CardData): CardCostReductionAbility | null {
+  if (!card) return null;
+  if (!["hero", "alter_ego", "upgrade", "support"].includes(card.type_code)) return null;
+
+  const en = stripHtmlKeepIcons(card.real_text || card.text);
+  if (!en) return null;
+
+  // Exclude self-cost reducers ("Reduce the cost to play <this card>")
+  if (!/(?:reduce|reducing)\s+(?:the\s+|its\s+)?(?:resource\s+)?cost\s+of/i.test(en) &&
+      !/reducing its (?:resource )?cost by/i.test(en)) {
+    return null;
+  }
+
+  // Find the sentence describing the cost reduction
+  const sentences = en.split(/(?<=[.!])\s+/);
+  const clause = sentences.find((s) =>
+    /(?:reduce|reducing)\s+(?:the\s+|its\s+)?(?:resource\s+)?cost/i.test(s)
+  );
+  if (!clause) return null;
+
+  // Skip self-play reducers like "Reduce the cost to play Mission Leader..."
+  if (/cost to play/i.test(clause)) return null;
+  // Skip Star-Lord (requires dealing an encounter card) and Recruitment Drive (reduces to 0)
+  if (/deal yourself 1 facedown encounter/i.test(clause)) return null;
+
+  const amtMatch = clause.match(/cost[^.]*?by (\d+)/i);
+  const amount = amtMatch ? parseInt(amtMatch[1], 10) : 1;
+
+  let formOnly: "hero" | "alter_ego" | undefined;
+  if (/Hero Action:/i.test(clause)) formOnly = "hero";
+  else if (/Alter-Ego Action:/i.test(clause)) formOnly = "alter_ego";
+  else if (card.type_code === "hero") formOnly = "hero";
+  else if (card.type_code === "alter_ego") formOnly = "alter_ego";
+
+  const requiresExhaust = /\bexhaust\b/i.test(clause);
+  const discardsSelf = /\bdiscard\b/i.test(clause) && !requiresExhaust;
+  const oncePerRound =
+    !requiresExhaust && (/first .*? each round|once per (?:round|phase)/i.test(clause) || card.type_code === "alter_ego" || card.type_code === "hero");
+
+  let hint = "Següent carta";
+  if (/ally/i.test(clause)) hint = "Següent Aliat";
+  else if (/superpower/i.test(clause)) hint = "Superpoder";
+  else if (/S\.H\.I\.E\.L\.D\./i.test(clause)) hint = "Carta S.H.I.E.L.D.";
+  else if (/trait in common/i.test(clause)) hint = "Tret comú";
+  else if (/identity-specific/i.test(clause)) hint = "Carta d'Heroi";
+  else if (/aerial/i.test(clause)) hint = "Esdeveniment Aeri";
+
+  return {
+    amount,
+    requiresExhaust,
+    discardsSelf,
+    oncePerRound,
+    formOnly,
+    hint,
+  };
+}

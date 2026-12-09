@@ -18,7 +18,10 @@ import type {
 import {
   buildAutoDeckSlots,
   getAmplifyIconCount,
+  getCardCostReductionAbility,
+  getCardResourceAbility,
   getCardResources,
+  getCardStatModifiers,
   getEventFormRestriction,
   getHazardIconCount,
   getHinderAmount,
@@ -131,7 +134,14 @@ export function getVillainKeywords(villain: VillainState, catalog: CardCatalogIn
 }
 
 export function getHeroKeywords(player: PlayerState, catalog: CardCatalogIndex) {
-  const idCard = catalog.byCode.get(player.isAlterEgo ? player.alterEgoCode : player.heroCode);
+  const activeCode =
+    player.identityForms && player.identityForms.length > 2
+      ? player.identityForms[player.currentFormIndex ?? 0] ??
+        (player.isAlterEgo ? player.alterEgoCode : player.heroCode)
+      : player.isAlterEgo
+      ? player.alterEgoCode
+      : player.heroCode;
+  const idCard = catalog.byCode.get(activeCode);
   const upgrades = player.playArea
     .map((c) => catalog.byCode.get(c.code))
     .filter((c) => c && c.type_code !== "ally");
@@ -143,6 +153,133 @@ export function getHeroKeywords(player: PlayerState, catalog: CardCatalogIndex) 
     ranged: cards.some((c) => hasRangedKeyword(c)),
     overkill: cards.some((c) => hasOverkillKeyword(c)),
     piercing: cards.some((c) => hasPiercingKeyword(c)),
+  };
+}
+
+export interface EffectiveHeroStats {
+  baseThwart: number;
+  baseAttack: number;
+  baseDefense: number;
+  baseRecover: number;
+  baseHandSize: number;
+  thwart: number;
+  attack: number;
+  defense: number;
+  recover: number;
+  handSize: number;
+  bonusThwart: number;
+  bonusAttack: number;
+  bonusDefense: number;
+  bonusRecover: number;
+  bonusMaxHp: number;
+  bonusHandSize: number;
+  allyThwartBonus: number;
+  allyAttackBonus: number;
+  allyMaxHpBonus: number;
+  allyLimit: number;
+}
+
+export function getActiveIdentityCode(player: PlayerState): string {
+  if (player.identityForms && player.identityForms.length > 2) {
+    return (
+      player.identityForms[player.currentFormIndex ?? 0] ??
+      (player.isAlterEgo ? player.alterEgoCode : player.heroCode)
+    );
+  }
+  return player.isAlterEgo ? player.alterEgoCode : player.heroCode;
+}
+
+/**
+ * Computes real effective Hero/Alter-Ego stats including all passive in-play upgrades/supports
+ * (Armored Vest, Combat Training, Heroic Intuition, Down Time, Endurance, Symbiote Suit,
+ * Asgard, Iron Man Tech hand size, Boot Camp, Team Training, Triskelion, Storm Weather, etc.).
+ */
+export function getEffectiveHeroStats(
+  player: PlayerState,
+  catalog: CardCatalogIndex
+): EffectiveHeroStats {
+  const idCard = catalog.byCode.get(getActiveIdentityCode(player));
+  const heroCard = catalog.byCode.get(player.heroCode);
+  const aeCard = catalog.byCode.get(player.alterEgoCode);
+
+  const baseThwart = (player.isAlterEgo ? heroCard?.thwart : idCard?.thwart) ?? 1;
+  const baseAttack = (player.isAlterEgo ? heroCard?.attack : idCard?.attack) ?? 2;
+  const baseDefense = (player.isAlterEgo ? heroCard?.defense : idCard?.defense) ?? 2;
+  const baseRecover = (player.isAlterEgo ? idCard?.recover : aeCard?.recover) ?? 3;
+  const baseHandSize = idCard?.hand_size ?? (player.isAlterEgo ? 6 : 5);
+
+  let bonusThwart = 0;
+  let bonusAttack = 0;
+  let bonusDefense = 0;
+  let bonusRecover = 0;
+  let bonusMaxHp = 0;
+  let bonusHandSize = 0;
+  let allyThwartBonus = 0;
+  let allyAttackBonus = 0;
+  let allyMaxHpBonus = 0;
+  let allyLimitBonus = 0;
+
+  const inPlayCards: (CardData | undefined)[] = player.playArea.map((c) =>
+    catalog.byCode.get(c.code)
+  );
+  if (player.specialDeck?.mode === "weather" && player.specialDeck.activeCard) {
+    inPlayCards.push(catalog.byCode.get(player.specialDeck.activeCard.code));
+  }
+
+  for (const card of inPlayCards) {
+    if (!card) continue;
+    const m = getCardStatModifiers(card);
+    bonusThwart += m.thwart;
+    bonusAttack += m.attack;
+    bonusDefense += m.defense;
+    bonusRecover += m.recover;
+    bonusMaxHp += m.maxHp;
+    if (m.handSize !== 0 && (!m.handSizeHeroOnly || !player.isAlterEgo)) {
+      bonusHandSize += m.handSize;
+    }
+    allyThwartBonus += m.allyThwart;
+    allyAttackBonus += m.allyAttack;
+    allyMaxHpBonus += m.allyMaxHp;
+    allyLimitBonus += m.allyLimit;
+  }
+
+  // Special identity rule: Iron Man (Hero) gets +1 hand size per Tech upgrade (max hand size 7)
+  if (
+    !player.isAlterEgo &&
+    (idCard?.card_set_code === "iron_man" || idCard?.code === "01029a")
+  ) {
+    const techUpgrades = player.playArea.filter((c) => {
+      const ci = catalog.byCode.get(c.code);
+      return (
+        ci?.type_code === "upgrade" &&
+        /\b(?:tech|tecnolog)/i.test(`${ci.real_traits ?? ""} ${ci.traits ?? ""}`)
+      );
+    }).length;
+    const cappedAdd = Math.max(0, Math.min(7, baseHandSize + techUpgrades) - baseHandSize);
+    bonusHandSize += cappedAdd;
+  }
+
+  return {
+    baseThwart,
+    baseAttack,
+    baseDefense,
+    baseRecover,
+    baseHandSize,
+    thwart: Math.max(0, baseThwart + bonusThwart),
+    attack: Math.max(0, baseAttack + bonusAttack),
+    defense: Math.max(0, baseDefense + bonusDefense),
+    recover: Math.max(0, baseRecover + bonusRecover),
+    handSize: Math.max(1, baseHandSize + bonusHandSize),
+    bonusThwart,
+    bonusAttack,
+    bonusDefense,
+    bonusRecover,
+    bonusMaxHp,
+    bonusHandSize,
+    allyThwartBonus,
+    allyAttackBonus,
+    allyMaxHpBonus,
+    allyLimit: 3 + allyLimitBonus,
   };
 }
 
@@ -322,6 +459,18 @@ export type GameAction =
   | { type: "UPDATE_CAMPAIGN"; patch: Partial<CampaignState> }
   | { type: "TOGGLE_EPIC_AREAS" }
   | { type: "SET_PLAYER_AREA"; playerId: string; areaLabel: string }
+  | {
+      type: "USE_RESOURCE_ABILITY";
+      playerId: string;
+      source: "identity" | "playArea";
+      cardUid?: string;
+    }
+  | {
+      type: "USE_COST_REDUCTION";
+      playerId: string;
+      source: "identity" | "playArea";
+      cardUid?: string;
+    }
   | { type: "TOGGLE_EXHAUST_IDENTITY"; playerId: string }
   | { type: "ADJUST_PLAYER_HP"; playerId: string; delta: number }
   | { type: "TOGGLE_PLAYER_STATUS"; playerId: string; status: keyof StatusTokens }
@@ -440,9 +589,7 @@ function pushLog(
 }
 
 function getHeroHandSize(player: PlayerState, catalog: CardCatalogIndex): number {
-  const code = player.isAlterEgo ? player.alterEgoCode : player.heroCode;
-  const card = catalog.byCode.get(code);
-  return card?.hand_size ?? (player.isAlterEgo ? 6 : 5);
+  return getEffectiveHeroStats(player, catalog).handSize;
 }
 
 function calcThreat(
@@ -1609,6 +1756,12 @@ export function applyGameAction(
           }
         }
 
+        const setupHpBonus = setupPlayArea.reduce(
+          (sum, c) => sum + getCardStatModifiers(catalog.byCode.get(c.code)).maxHp,
+          0
+        );
+        const startMaxHp = maxHp + setupHpBonus;
+
         return {
           id: lp.id,
           name: lp.name,
@@ -1621,9 +1774,11 @@ export function applyGameAction(
           currentFormIndex: 0,
           specialDeck,
           flippedThisRound: false,
+          identityAbilityUsedThisRound: false,
+          nextCardCostDiscount: 0,
           identityExhausted: false,
-          hp: maxHp,
-          maxHp,
+          hp: startMaxHp,
+          maxHp: startMaxHp,
           status: emptyStatus(),
           resourcePool: emptyResourcePool(),
           deck,
@@ -1987,7 +2142,9 @@ export function applyGameAction(
         .map((u) => player.hand.find((c) => c.uid === u))
         .filter((c): c is CardInstance => Boolean(c));
 
-      const effectiveCost = Math.max(0, (targetInfo.cost ?? 0) - (action.costDiscount ?? 0));
+      const pendingDiscount = player.nextCardCostDiscount ?? 0;
+      const totalDiscount = (action.costDiscount ?? 0) + pendingDiscount;
+      const effectiveCost = Math.max(0, (targetInfo.cost ?? 0) - totalDiscount);
       const cardsPaymentTotal = paymentCards.reduce((sum, pc) => {
         const pInfo = catalog.byCode.get(pc.code);
         return sum + getResourceValueForTarget(pInfo, targetInfo).count;
@@ -2032,6 +2189,9 @@ export function applyGameAction(
       const initialUses = getUsesCount(targetInfo);
       const allyStartsTough =
         targetInfo.type_code === "ally" && hasToughnessKeyword(targetInfo);
+      const cardMods =
+        !isEvent && !isPlayerSideScheme ? getCardStatModifiers(targetInfo) : null;
+      const hpBonusOnEnter = cardMods ? cardMods.maxHp : 0;
 
       const players = state.players.map((p) => {
         if (p.id !== action.playerId) return p;
@@ -2053,12 +2213,24 @@ export function applyGameAction(
           ? [{ ...targetCard, exhausted: false }, ...discardedPayments, ...p.discard]
           : [...discardedPayments, ...p.discard];
 
+        const nextPlayerDraft: PlayerState = {
+          ...p,
+          hand,
+          playArea: nextPlayArea,
+          discard: nextDiscard,
+          maxHp: p.maxHp + hpBonusOnEnter,
+          hp: p.hp + hpBonusOnEnter,
+          resourcePool: emptyResourcePool(), // Unspent resources are lost after paying
+          nextCardCostDiscount: 0,
+        };
+
         if (targetInfo.type_code === "ally") {
+          const effLimit = getEffectiveHeroStats(nextPlayerDraft, catalog).allyLimit;
           const allyCount = nextPlayArea.filter(
             (c) => catalog.byCode.get(c.code)?.type_code === "ally"
           ).length;
-          if (allyCount > 3) {
-            allyWarning = ` ⚠️ Límit d'aliats: tens ${allyCount}/3 aliats (descarta'n 1 llevat que tinguis una millora de límit).`;
+          if (allyCount > effLimit) {
+            allyWarning = ` ⚠️ Límit d'aliats: tens ${allyCount}/${effLimit} aliats (descarta'n 1).`;
           }
         }
 
@@ -2071,13 +2243,7 @@ export function applyGameAction(
           }
         }
 
-        return {
-          ...p,
-          hand,
-          playArea: nextPlayArea,
-          discard: nextDiscard,
-          resourcePool: emptyResourcePool(), // Unspent resources are lost after paying
-        };
+        return nextPlayerDraft;
       });
 
       let nextVillain = state.villain;
@@ -2112,8 +2278,10 @@ export function applyGameAction(
         log: pushLog(
           state.log,
           player.name,
-          `${isEvent ? "juga l'esdeveniment" : "posa en joc"} "${targetInfo.name}" (${payDesc})${
-            initialUses > 0 ? ` amb ${initialUses} usos` : ""
+          `${isEvent ? "juga l'esdeveniment" : "posa en joc"} "${targetInfo.name}" (${payDesc}${
+            pendingDiscount > 0 ? `, -${pendingDiscount} descompte` : ""
+          })${initialUses > 0 ? ` amb ${initialUses} usos` : ""}${
+            hpBonusOnEnter > 0 ? ` (+${hpBonusOnEnter} PV màx.!)` : ""
           }.${allyWarning}${uniqueWarning}${restrictedWarning}`
         ),
         updatedAt: now,
@@ -2213,10 +2381,9 @@ export function applyGameAction(
     case "HERO_BASIC_ACTION": {
       const player = state.players.find((p) => p.id === action.playerId);
       if (!player || !state.villain) return state;
-      const idCard = catalog.byCode.get(
-        player.isAlterEgo ? player.alterEgoCode : player.heroCode
-      );
+      const idCard = catalog.byCode.get(getActiveIdentityCode(player));
       if (!idCard) return state;
+      const eff = getEffectiveHeroStats(player, catalog);
 
       if (player.identityExhausted) {
         return {
@@ -2244,7 +2411,7 @@ export function applyGameAction(
             updatedAt: now,
           };
         }
-        const rec = idCard.recover ?? 3;
+        const rec = eff.recover;
         const nextHp = Math.min(player.maxHp, player.hp + rec);
         const players = state.players.map((p) =>
           p.id === player.id
@@ -2257,7 +2424,9 @@ export function applyGameAction(
           log: pushLog(
             state.log,
             player.name,
-            `esgota ${idCard.name} per Recuperar +${rec} PV (${nextHp}/${player.maxHp} PV).`
+            `esgota ${idCard.name} per Recuperar +${rec} PV${
+              eff.bonusRecover > 0 ? ` (${eff.baseRecover}+${eff.bonusRecover})` : ""
+            } (${nextHp}/${player.maxHp} PV).`
           ),
           updatedAt: now,
         };
@@ -2287,7 +2456,11 @@ export function applyGameAction(
           log: pushLog(
             state.log,
             player.name,
-            `esgota ${idCard.name} per Defensar (DEF ${idCard.defense ?? 0}).`
+            `esgota ${idCard.name} per Defensar (DEF ${eff.defense}${
+              eff.bonusDefense !== 0
+                ? ` [${eff.baseDefense}${eff.bonusDefense > 0 ? "+" : ""}${eff.bonusDefense}]`
+                : ""
+            }).`
           ),
           updatedAt: now,
         };
@@ -2339,7 +2512,7 @@ export function applyGameAction(
           }
         }
 
-        const atk = idCard.attack ?? 2;
+        const atk = eff.attack;
         const exhaustedState: GameState = {
           ...state,
           players: state.players.map((p) =>
@@ -2424,7 +2597,7 @@ export function applyGameAction(
           }
         }
 
-        const thw = idCard.thwart ?? 1;
+        const thw = eff.thwart;
         const exhaustedState: GameState = {
           ...state,
           players: state.players.map((p) =>
@@ -2503,10 +2676,11 @@ export function applyGameAction(
           }
         }
 
-        const atk = info.attack ?? 1;
+        const effAlly = getEffectiveHeroStats(player, catalog);
+        const atk = Math.max(0, (info.attack ?? 1) + effAlly.allyAttackBonus);
         const conseq = info.attack_cost ?? 1;
         const nextDamage = ally.damage + conseq;
-        const maxHp = info.health ?? 2;
+        const maxHp = (info.health ?? 2) + effAlly.allyMaxHpBonus;
         const defeated = nextDamage >= maxHp;
 
         let nextState: GameState = {
@@ -2610,10 +2784,11 @@ export function applyGameAction(
           }
         }
 
-        const thw = info.thwart ?? 1;
+        const effAlly = getEffectiveHeroStats(player, catalog);
+        const thw = Math.max(0, (info.thwart ?? 1) + effAlly.allyThwartBonus);
         const conseq = info.thwart_cost ?? 1;
         const nextDamage = ally.damage + conseq;
-        const maxHp = info.health ?? 2;
+        const maxHp = (info.health ?? 2) + effAlly.allyMaxHpBonus;
         const defeated = nextDamage >= maxHp;
 
         let nextState: GameState = {
@@ -2885,7 +3060,8 @@ export function applyGameAction(
         const allyInfo = ally ? catalog.byCode.get(ally.code) : undefined;
 
         if (defPlayer && ally && allyInfo) {
-          const allyMaxHp = allyInfo.health ?? 2;
+          const defAllyBonus = getEffectiveHeroStats(defPlayer, catalog).allyMaxHpBonus;
+          const allyMaxHp = (allyInfo.health ?? 2) + defAllyBonus;
           const allyRemHp = Math.max(1, allyMaxHp - ally.damage);
           if (ally.status.tough && !hasPiercing) {
             players = players.map((p) =>
@@ -2946,8 +3122,7 @@ export function applyGameAction(
       } else if (act.defenseMode === "hero") {
         const defPlayerId = act.defenderPlayerId ?? targetPlayer.id;
         const defPlayer = players.find((p) => p.id === defPlayerId) ?? targetPlayer;
-        const defCard = catalog.byCode.get(defPlayer.heroCode);
-        const defStat = defCard?.defense ?? 2;
+        const defStat = getEffectiveHeroStats(defPlayer, catalog).defense;
         const netDamage = Math.max(0, totalPower - defStat);
 
         if (netDamage > 0 && defPlayer.status.tough && !hasPiercing) {
@@ -3528,6 +3703,28 @@ export function applyGameAction(
       nextState = setZoneArray(nextState, action.toZone, nextDest, destPlayerId);
 
       const cardInfo = catalog.byCode.get(found.code);
+      const movedMods = getCardStatModifiers(cardInfo);
+      if (movedMods.maxHp !== 0) {
+        if (action.fromZone === "playArea" && action.toZone !== "playArea" && action.playerId) {
+          nextState = {
+            ...nextState,
+            players: nextState.players.map((p) => {
+              if (p.id !== action.playerId) return p;
+              const nextMax = Math.max(1, p.maxHp - movedMods.maxHp);
+              return { ...p, maxHp: nextMax, hp: Math.min(p.hp, nextMax) };
+            }),
+          };
+        } else if (action.fromZone !== "playArea" && action.toZone === "playArea" && destPlayerId) {
+          nextState = {
+            ...nextState,
+            players: nextState.players.map((p) =>
+              p.id === destPlayerId
+                ? { ...p, maxHp: p.maxHp + movedMods.maxHp, hp: p.hp + movedMods.maxHp }
+                : p
+            ),
+          };
+        }
+      }
       const actor =
         state.players.find((p) => p.id === (action.playerId ?? destPlayerId))?.name ??
         "Tauler";
@@ -3902,6 +4099,7 @@ export function applyGameAction(
           ...p,
           identityExhausted: false,
           resourcePool: emptyResourcePool(),
+          nextCardCostDiscount: 0,
           playArea: p.playArea.map((c) => ({ ...c, exhausted: false })),
         };
         const targetSize = getHeroHandSize(readied, catalog);
@@ -3967,6 +4165,8 @@ export function applyGameAction(
       const players = state.players.map((p) => ({
         ...p,
         flippedThisRound: false,
+        identityAbilityUsedThisRound: false,
+        nextCardCostDiscount: 0,
         resourcePool: emptyResourcePool(),
       }));
       return {
@@ -4308,6 +4508,338 @@ export function applyGameAction(
         ...state,
         players: state.players.map((p) =>
           p.id === action.playerId ? { ...p, areaLabel: action.areaLabel } : p
+        ),
+        updatedAt: now,
+      };
+    }
+
+    case "USE_RESOURCE_ABILITY": {
+      const player = state.players.find((p) => p.id === action.playerId);
+      if (!player) return state;
+
+      let cardInfo: CardData | undefined;
+      let playCardInst: CardInstance | undefined;
+
+      if (action.source === "identity") {
+        cardInfo = catalog.byCode.get(getActiveIdentityCode(player));
+      } else {
+        playCardInst = player.playArea.find((c) => c.uid === action.cardUid);
+        if (!playCardInst) return state;
+        cardInfo = catalog.byCode.get(playCardInst.code);
+      }
+      if (!cardInfo) return state;
+
+      const ability = getCardResourceAbility(cardInfo);
+      if (!ability) return state;
+
+      // Form validation
+      if (ability.formOnly === "hero" && player.isAlterEgo) {
+        return {
+          ...state,
+          log: pushLog(
+            state.log,
+            player.name,
+            `⚠️ "${cardInfo.name}" només pot generar recurs en forma d'Heroi!`,
+            "system"
+          ),
+          updatedAt: now,
+        };
+      }
+      if (ability.formOnly === "alter_ego" && !player.isAlterEgo) {
+        return {
+          ...state,
+          log: pushLog(
+            state.log,
+            player.name,
+            `⚠️ "${cardInfo.name}" només pot generar recurs en forma d'Alter-Ego!`,
+            "system"
+          ),
+          updatedAt: now,
+        };
+      }
+
+      // Limit / Exhaust / Uses checks
+      if (action.source === "identity") {
+        if (ability.oncePerRound && player.identityAbilityUsedThisRound) {
+          return {
+            ...state,
+            log: pushLog(
+              state.log,
+              player.name,
+              `⚠️ Ja has usat l'habilitat de recurs de ${cardInfo.name} aquesta ronda.`,
+              "system"
+            ),
+            updatedAt: now,
+          };
+        }
+        if (ability.requiresExhaust && player.identityExhausted) {
+          return {
+            ...state,
+            log: pushLog(state.log, player.name, `⚠️ ${cardInfo.name} ja està esgotat!`, "system"),
+            updatedAt: now,
+          };
+        }
+      } else if (playCardInst) {
+        if (ability.requiresExhaust && playCardInst.exhausted) {
+          return {
+            ...state,
+            log: pushLog(state.log, player.name, `⚠️ "${cardInfo.name}" ja està esgotada!`, "system"),
+            updatedAt: now,
+          };
+        }
+        if (ability.consumesUse && playCardInst.counters <= 0) {
+          return {
+            ...state,
+            log: pushLog(state.log, player.name, `⚠️ "${cardInfo.name}" no té usos restants.`, "system"),
+            updatedAt: now,
+          };
+        }
+      }
+
+      // Compute resources to add to pool (including Pepper Potts top discard & Storm's Crown weather deck!)
+      const addedPool = emptyResourcePool();
+      let genDesc = "";
+      const iconMap: Record<keyof ResourcePool, string> = {
+        energy: "⚡",
+        physical: "✊",
+        mental: "🧠",
+        wild: "✨",
+      };
+
+      if (ability.specialMode === "top_discard") {
+        const topDiscard = player.discard[0];
+        const topInfo = topDiscard ? catalog.byCode.get(topDiscard.code) : undefined;
+        const r = getCardResources(topInfo);
+        if (!topInfo || r.total === 0) {
+          return {
+            ...state,
+            log: pushLog(
+              state.log,
+              player.name,
+              `⚠️ "${cardInfo.name}": la carta superior del descart no té recursos impresos.`,
+              "system"
+            ),
+            updatedAt: now,
+          };
+        }
+        addedPool.energy += r.energy;
+        addedPool.physical += r.physical;
+        addedPool.mental += r.mental;
+        addedPool.wild += r.wild;
+        genDesc = `${"⚡".repeat(r.energy)}${"✊".repeat(r.physical)}${"🧠".repeat(r.mental)}${"✨".repeat(r.wild)} (de "${topInfo.name}")`;
+      } else if (ability.specialMode === "weather_deck") {
+        const activeW = player.specialDeck?.activeCard;
+        const wInfo = activeW ? catalog.byCode.get(activeW.code) : undefined;
+        const r = getCardResources(wInfo);
+        if (r.total > 0) {
+          addedPool.energy += r.energy;
+          addedPool.physical += r.physical;
+          addedPool.mental += r.mental;
+          addedPool.wild += r.wild;
+          genDesc = `${"⚡".repeat(r.energy)}${"✊".repeat(r.physical)}${"🧠".repeat(r.mental)}${"✨".repeat(r.wild)} (Clima)`;
+        } else {
+          addedPool.wild += 1;
+          genDesc = "✨";
+        }
+      } else {
+        addedPool[ability.resource] += ability.amount;
+        genDesc = iconMap[ability.resource].repeat(ability.amount);
+      }
+
+      let discardedEmptyNote = "";
+      const players = state.players.map((p) => {
+        if (p.id !== player.id) return p;
+        const curPool = p.resourcePool ?? emptyResourcePool();
+        const nextPool: ResourcePool = {
+          energy: curPool.energy + addedPool.energy,
+          physical: curPool.physical + addedPool.physical,
+          mental: curPool.mental + addedPool.mental,
+          wild: curPool.wild + addedPool.wild,
+        };
+        const nextHp =
+          ability.selfDamage > 0 ? Math.max(0, p.hp - ability.selfDamage) : p.hp;
+
+        if (action.source === "identity") {
+          return {
+            ...p,
+            hp: nextHp,
+            identityExhausted: ability.requiresExhaust ? true : p.identityExhausted,
+            identityAbilityUsedThisRound: ability.oncePerRound
+              ? true
+              : p.identityAbilityUsedThisRound,
+            resourcePool: nextPool,
+          };
+        }
+
+        // Play area card
+        let nextPlayArea = p.playArea;
+        let nextDiscard = p.discard;
+        if (playCardInst) {
+          if (ability.discardsSelf) {
+            nextPlayArea = p.playArea.filter((c) => c.uid !== playCardInst!.uid);
+            nextDiscard = [{ ...playCardInst, exhausted: false }, ...p.discard];
+            discardedEmptyNote = " (descartada)";
+          } else {
+            const nextCounters = ability.consumesUse
+              ? Math.max(0, playCardInst.counters - 1)
+              : playCardInst.counters;
+            if (ability.consumesUse && nextCounters === 0 && !isPermanentCard(cardInfo)) {
+              nextPlayArea = p.playArea.filter((c) => c.uid !== playCardInst!.uid);
+              nextDiscard = [
+                { ...playCardInst, exhausted: false, counters: 0 },
+                ...p.discard,
+              ];
+              discardedEmptyNote = " (últim ús → descartada)";
+            } else {
+              nextPlayArea = p.playArea.map((c) =>
+                c.uid === playCardInst!.uid
+                  ? {
+                      ...c,
+                      exhausted: ability.requiresExhaust ? true : c.exhausted,
+                      counters: nextCounters,
+                    }
+                  : c
+              );
+            }
+          }
+        }
+
+        return {
+          ...p,
+          hp: nextHp,
+          playArea: nextPlayArea,
+          discard: nextDiscard,
+          resourcePool: nextPool,
+        };
+      });
+
+      const nextState: GameState = {
+        ...state,
+        players,
+        log: pushLog(
+          state.log,
+          player.name,
+          `usa "${cardInfo.name}" → genera ${genDesc} a la reserva${
+            ability.selfDamage > 0 ? ` (-${ability.selfDamage} PV)` : ""
+          }${ability.restrictionHint ? ` [${ability.restrictionHint}]` : ""}${discardedEmptyNote}.`
+        ),
+        updatedAt: now,
+      };
+      return evaluateGameOutcome(nextState, catalog);
+    }
+
+    case "USE_COST_REDUCTION": {
+      const player = state.players.find((p) => p.id === action.playerId);
+      if (!player) return state;
+
+      let cardInfo: CardData | undefined;
+      let playCardInst: CardInstance | undefined;
+
+      if (action.source === "identity") {
+        cardInfo = catalog.byCode.get(getActiveIdentityCode(player));
+      } else {
+        playCardInst = player.playArea.find((c) => c.uid === action.cardUid);
+        if (!playCardInst) return state;
+        cardInfo = catalog.byCode.get(playCardInst.code);
+      }
+      if (!cardInfo) return state;
+
+      const ability = getCardCostReductionAbility(cardInfo);
+      if (!ability) return state;
+
+      if (ability.formOnly === "hero" && player.isAlterEgo) {
+        return {
+          ...state,
+          log: pushLog(
+            state.log,
+            player.name,
+            `⚠️ "${cardInfo.name}" requereix forma d'Heroi.`,
+            "system"
+          ),
+          updatedAt: now,
+        };
+      }
+      if (ability.formOnly === "alter_ego" && !player.isAlterEgo) {
+        return {
+          ...state,
+          log: pushLog(
+            state.log,
+            player.name,
+            `⚠️ "${cardInfo.name}" requereix forma d'Alter-Ego.`,
+            "system"
+          ),
+          updatedAt: now,
+        };
+      }
+
+      if (action.source === "identity") {
+        if (ability.oncePerRound && player.identityAbilityUsedThisRound) {
+          return {
+            ...state,
+            log: pushLog(
+              state.log,
+              player.name,
+              `⚠️ Ja has usat la reducció de cost de ${cardInfo.name} aquesta ronda.`,
+              "system"
+            ),
+            updatedAt: now,
+          };
+        }
+        if (ability.requiresExhaust && player.identityExhausted) {
+          return {
+            ...state,
+            log: pushLog(state.log, player.name, `⚠️ ${cardInfo.name} ja està esgotat!`, "system"),
+            updatedAt: now,
+          };
+        }
+      } else if (playCardInst && ability.requiresExhaust && playCardInst.exhausted) {
+        return {
+          ...state,
+          log: pushLog(state.log, player.name, `⚠️ "${cardInfo.name}" ja està esgotada!`, "system"),
+          updatedAt: now,
+        };
+      }
+
+      const players = state.players.map((p) => {
+        if (p.id !== player.id) return p;
+        const nextDiscount = (p.nextCardCostDiscount ?? 0) + ability.amount;
+        if (action.source === "identity") {
+          return {
+            ...p,
+            identityExhausted: ability.requiresExhaust ? true : p.identityExhausted,
+            identityAbilityUsedThisRound: ability.oncePerRound
+              ? true
+              : p.identityAbilityUsedThisRound,
+            nextCardCostDiscount: nextDiscount,
+          };
+        }
+        let nextPlayArea = p.playArea;
+        let nextDiscard = p.discard;
+        if (playCardInst) {
+          if (ability.discardsSelf) {
+            nextPlayArea = p.playArea.filter((c) => c.uid !== playCardInst!.uid);
+            nextDiscard = [{ ...playCardInst, exhausted: false }, ...p.discard];
+          } else if (ability.requiresExhaust) {
+            nextPlayArea = p.playArea.map((c) =>
+              c.uid === playCardInst!.uid ? { ...c, exhausted: true } : c
+            );
+          }
+        }
+        return {
+          ...p,
+          playArea: nextPlayArea,
+          discard: nextDiscard,
+          nextCardCostDiscount: nextDiscount,
+        };
+      });
+
+      return {
+        ...state,
+        players,
+        log: pushLog(
+          state.log,
+          player.name,
+          `usa "${cardInfo.name}" → -${ability.amount} cost a la següent carta (${ability.hint ?? "descompte actiu"})!`
         ),
         updatedAt: now,
       };

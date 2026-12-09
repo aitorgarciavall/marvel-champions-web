@@ -134,6 +134,8 @@ export interface PlayerState {
   specialDeck?: SpecialHeroDeck | null; // Doctor Strange Invocation deck, Storm Weather deck, etc.
   areaLabel?: string; // Epic / Kang split area label ("Àrea A", "Àrea B"...)
   flippedThisRound: boolean;
+  identityAbilityUsedThisRound?: boolean; // e.g., Peter Parker (+1 mental), Venom (+1 wild), Steve Rogers (-1 ally)
+  nextCardCostDiscount?: number; // pending cost discount from Helicarrier, Deft Focus, Steve Rogers, etc.
   nemesisTriggered?: boolean;
   identityExhausted: boolean;
   hp: number;

@@ -3,7 +3,11 @@
 import React from "react";
 import { Swords, AlertTriangle, Shield, Eye, Plus, Minus, Check, X } from "lucide-react";
 import type { GameState } from "@/types/marvel";
-import { countGlobalAmplifyIcons, type GameAction } from "@/lib/gameEngine";
+import {
+  countGlobalAmplifyIcons,
+  getEffectiveHeroStats,
+  type GameAction,
+} from "@/lib/gameEngine";
 import type { CardCatalogIndex } from "@/lib/cards";
 import { CardVisual } from "@/components/CardVisual";
 
@@ -49,7 +53,7 @@ export function VillainActivationBanner({
     const defPlayer =
       state.players.find((p) => p.id === (act.defenderPlayerId ?? targetPlayer.id)) ??
       targetPlayer;
-    defStat = catalog.byCode.get(defPlayer.heroCode)?.defense ?? 2;
+    defStat = getEffectiveHeroStats(defPlayer, catalog).defense;
   }
   const previewNetDamage =
     act.kind === "attack" && act.defenseMode === "hero"
@@ -193,6 +197,7 @@ export function VillainActivationBanner({
 
             {readyHeroes.map((hp) => {
               const hCard = catalog.byCode.get(hp.heroCode);
+              const hEff = getEffectiveHeroStats(hp, catalog);
               const selected =
                 act.defenseMode === "hero" &&
                 (act.defenderPlayerId ?? targetPlayer.id) === hp.id;
@@ -213,7 +218,8 @@ export function VillainActivationBanner({
                       : "bg-slate-900/80 border-slate-700 text-emerald-200 hover:border-emerald-500/60"
                   }`}
                 >
-                  🛡️ Defensar amb {hCard?.name ?? hp.name} (DEF {hCard?.defense ?? 2})
+                  🛡️ Defensar amb {hCard?.name ?? hp.name} (DEF {hEff.defense}
+                  {hEff.bonusDefense > 0 ? ` [+${hEff.bonusDefense}]` : ""})
                 </button>
               );
             })}
@@ -221,7 +227,8 @@ export function VillainActivationBanner({
             {readyAllies.map(({ player, ally, info }) => {
               const selected =
                 act.defenseMode === "ally" && act.defenderAllyUid === ally.uid;
-              const remHp = Math.max(0, (info?.health ?? 2) - ally.damage);
+              const allyHpBonus = getEffectiveHeroStats(player, catalog).allyMaxHpBonus;
+              const remHp = Math.max(0, (info?.health ?? 2) + allyHpBonus - ally.damage);
               return (
                 <button
                   key={ally.uid}
