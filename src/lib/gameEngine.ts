@@ -24,6 +24,7 @@ import {
   canCardCancelRevealedEncounter,
   canPlayUnderAnyPlayersControl,
   cleanCardText,
+  getAllyEntersPlayAutoEffect,
   getAmplifyIconCount,
   getCardCostReductionAbility,
   getCardDrawAbility,
@@ -37,6 +38,7 @@ import {
   getEventCostReductionInfo,
   getEventFormRestriction,
   getEventHealInfo,
+  getFormChangeResponseEffect,
   getHazardIconCount,
   getHinderAmount,
   getInciteValue,
@@ -2377,7 +2379,7 @@ export function applyGameAction(
               .join(", ")})`
           : "";
 
-      return {
+      let afterFlip: GameState = {
         ...state,
         players,
         pendingPrompt: flipPrompt,
@@ -2388,6 +2390,89 @@ export function applyGameAction(
         ),
         updatedAt: now,
       };
+
+      // Identity "After you change to this form" responses (She-Hulk 2 dmg, Ant-Man, Scott Lang, Colossus!)
+      const flipEff = getFormChangeResponseEffect(nextCard);
+      const flippedP = afterFlip.players.find((p) => p.id === target.id);
+      if (flipEff && flippedP && nextCard) {
+        if (flipEff.kind === "heal_self") {
+          const nextHp = Math.min(flippedP.maxHp, flippedP.hp + flipEff.amount);
+          afterFlip = {
+            ...afterFlip,
+            players: afterFlip.players.map((p) =>
+              p.id === flippedP.id ? { ...p, hp: nextHp } : p
+            ),
+            log: pushLog(
+              afterFlip.log,
+              nextCard.name,
+              `💚 Resposta de canvi de forma: cura +${flipEff.amount} PV (${nextHp}/${flippedP.maxHp} PV).`
+            ),
+          };
+        } else if (flipEff.kind === "tough_self") {
+          afterFlip = {
+            ...afterFlip,
+            players: afterFlip.players.map((p) =>
+              p.id === flippedP.id ? { ...p, status: { ...p.status, tough: true } } : p
+            ),
+            log: pushLog(
+              afterFlip.log,
+              nextCard.name,
+              `🛡️ Resposta de canvi de forma: guanya estat DUR!`
+            ),
+          };
+        } else if (flipEff.kind === "damage_enemy" && afterFlip.villain) {
+          const attackableMinions = afterFlip.players
+            .filter(
+              (p) =>
+                !afterFlip.epicAreasEnabled ||
+                (p.areaLabel ?? "Àrea A") === (flippedP.areaLabel ?? "Àrea A")
+            )
+            .flatMap((p) => p.engagedMinions);
+          const spec: PendingEventTargetState = {
+            id: uid("ev"),
+            playerId: flippedP.id,
+            cardCode: nextCard.code,
+            cardName: nextCard.name,
+            kind: "attack",
+            targetScope: "enemy",
+            amount: flipEff.amount,
+            isAttack: false, // Form-change response is NOT an (attack), ignores Stun/Guard!
+          };
+          if (attackableMinions.length === 0) {
+            afterFlip = applyGameAction(
+              { ...afterFlip, pendingEventTarget: spec },
+              { type: "RESOLVE_EVENT_TARGET", attackTarget: { kind: "villain" } },
+              catalog,
+              allCards
+            );
+          } else {
+            afterFlip = { ...afterFlip, pendingEventTarget: spec };
+          }
+        } else if (flipEff.kind === "remove_threat" && afterFlip.villain) {
+          const spec: PendingEventTargetState = {
+            id: uid("ev"),
+            playerId: flippedP.id,
+            cardCode: nextCard.code,
+            cardName: nextCard.name,
+            kind: "thwart",
+            targetScope: "scheme",
+            amount: flipEff.amount,
+            isThwart: false,
+          };
+          if (afterFlip.villain.sideSchemes.length === 0) {
+            afterFlip = applyGameAction(
+              { ...afterFlip, pendingEventTarget: spec },
+              { type: "RESOLVE_EVENT_TARGET", thwartTarget: { kind: "mainScheme" } },
+              catalog,
+              allCards
+            );
+          } else {
+            afterFlip = { ...afterFlip, pendingEventTarget: spec };
+          }
+        }
+      }
+
+      return afterFlip;
     }
 
     case "TOGGLE_EXHAUST_IDENTITY": {
@@ -2733,9 +2818,12 @@ export function applyGameAction(
         players.splice(0, players.length, ...attachedPlayers);
       }
 
-      // E9: Ally enters play quick prompt (Nick Fury, Mockingbird, Maria Hill, Spider-Woman, etc.)
+      // E9: Ally enters play quick prompt (Nick Fury, Maria Hill, Spider-Woman 01011, etc.)
+      // Note: Targeted allies (Mockingbird, Dazzler, Agent 13, Valkyrie, Marrow...) are auto-resolved right below via pendingEventTarget!
       let nextPrompt: GamePromptAlert | null = state.pendingPrompt ?? null;
-      if (targetInfo.type_code === "ally") {
+      const allyAutoTargetCheck =
+        targetInfo.type_code === "ally" ? getAllyEntersPlayAutoEffect(targetInfo) : null;
+      if (targetInfo.type_code === "ally" && !allyAutoTargetCheck) {
         const arn = (targetInfo.real_name || "").toLowerCase();
         const opts: GamePromptOption[] = [];
         if (arn === "maria hill") {
@@ -2745,14 +2833,6 @@ export function applyGameAction(
             cardCode: targetInfo.code,
             playerId: player.id,
             effect: "draw_all_1",
-          });
-        } else if (arn === "mockingbird") {
-          opts.push({
-            id: uid("opt"),
-            label: "⚡ Pájaro Burlón: Atordir el Vilà",
-            cardCode: targetInfo.code,
-            playerId: player.id,
-            effect: "stun_villain",
           });
         } else if (arn === "spider-woman") {
           opts.push({
@@ -2773,14 +2853,14 @@ export function applyGameAction(
             },
             {
               id: uid("opt"),
-              label: "🔥 Nick Furia: Fer 4 dany al Vilà",
+              label: "🔥 Nick Furia: Fer 4 dany a un enemic",
               cardCode: targetInfo.code,
               playerId: player.id,
               effect: "damage_villain_4",
             },
             {
               id: uid("opt"),
-              label: "📋 Nick Furia: Treure 2 d'amenaça",
+              label: "📋 Nick Furia: Treure 2 d'amenaça d'un pla",
               cardCode: targetInfo.code,
               playerId: player.id,
               effect: "remove_threat_2",
@@ -2966,6 +3046,80 @@ export function applyGameAction(
                 "phase"
               ),
             };
+          }
+        }
+      }
+
+      // Automatic targeted resolution for Allies entering play (Mockingbird stun enemy, Dazzler confuse enemy, Agent 13, Valkyrie, Marrow...)
+      if (targetInfo.type_code === "ally" && afterPlayState.villain) {
+        const allyEff = getAllyEntersPlayAutoEffect(targetInfo, paidRes);
+        const updatedPlayer = afterPlayState.players.find((p) => p.id === player.id);
+        if (allyEff && updatedPlayer) {
+          const spec: PendingEventTargetState = {
+            id: uid("ev"),
+            playerId: updatedPlayer.id,
+            cardCode: targetInfo.code,
+            cardName: targetInfo.name,
+            kind: allyEff.kind,
+            targetScope: allyEff.targetScope,
+            amount: allyEff.amount,
+            isAttack: false, // Ally enters-play responses ignore Hero Stun/Guard!
+            isThwart: false,
+            stunTarget: allyEff.stunTarget,
+            confuseTarget: allyEff.confuseTarget,
+            note: allyEff.note,
+          };
+
+          if (allyEff.kind === "attack") {
+            const attackableMinions = afterPlayState.players
+              .filter(
+                (p) =>
+                  !afterPlayState.epicAreasEnabled ||
+                  (p.areaLabel ?? "Àrea A") === (updatedPlayer.areaLabel ?? "Àrea A")
+              )
+              .flatMap((p) => p.engagedMinions.map((m) => ({ ownerPlayerId: p.id, minion: m })));
+
+            if (allyEff.targetScope === "enemy") {
+              if (attackableMinions.length === 0) {
+                afterPlayState = applyGameAction(
+                  { ...afterPlayState, pendingEventTarget: spec },
+                  { type: "RESOLVE_EVENT_TARGET", attackTarget: { kind: "villain" } },
+                  catalog,
+                  allCards
+                );
+              } else {
+                afterPlayState = { ...afterPlayState, pendingEventTarget: spec };
+              }
+            } else if (allyEff.targetScope === "minion") {
+              if (attackableMinions.length === 1) {
+                afterPlayState = applyGameAction(
+                  { ...afterPlayState, pendingEventTarget: spec },
+                  {
+                    type: "RESOLVE_EVENT_TARGET",
+                    attackTarget: {
+                      kind: "minion",
+                      ownerPlayerId: attackableMinions[0].ownerPlayerId,
+                      cardUid: attackableMinions[0].minion.uid,
+                    },
+                  },
+                  catalog,
+                  allCards
+                );
+              } else if (attackableMinions.length > 1) {
+                afterPlayState = { ...afterPlayState, pendingEventTarget: spec };
+              }
+            }
+          } else if (allyEff.kind === "thwart") {
+            if (afterPlayState.villain.sideSchemes.length === 0) {
+              afterPlayState = applyGameAction(
+                { ...afterPlayState, pendingEventTarget: spec },
+                { type: "RESOLVE_EVENT_TARGET", thwartTarget: { kind: "mainScheme" } },
+                catalog,
+                allCards
+              );
+            } else {
+              afterPlayState = { ...afterPlayState, pendingEventTarget: spec };
+            }
           }
         }
       }
@@ -5342,7 +5496,24 @@ export function applyGameAction(
 
       if (opt.effect === "damage_villain_1" || opt.effect === "damage_villain_4") {
         const dmg = opt.effect === "damage_villain_4" ? 4 : 1;
-        return dealDamageToVillain(baseCleared, dmg, `${player.name} (${opt.label})`, catalog, {
+        const cInfo = opt.cardCode ? catalog.byCode.get(opt.cardCode) : undefined;
+        const minions = baseCleared.players.flatMap((p) => p.engagedMinions);
+        if (dmg === 4 && minions.length > 0 && baseCleared.villain) {
+          return {
+            ...baseCleared,
+            pendingEventTarget: {
+              id: uid("ev"),
+              playerId: player.id,
+              cardCode: opt.cardCode ?? "",
+              cardName: cInfo?.name ?? opt.label,
+              kind: "attack",
+              targetScope: "enemy",
+              amount: dmg,
+              isAttack: false,
+            },
+          };
+        }
+        return dealDamageToVillain(baseCleared, dmg, `${player.name} (${cInfo?.name ?? opt.label})`, catalog, {
           ranged: true,
         });
       }
@@ -5377,11 +5548,27 @@ export function applyGameAction(
         opt.effect === "remove_threat_3"
       ) {
         const amt = opt.effect === "remove_threat_3" ? 3 : opt.effect === "remove_threat_2" ? 2 : 1;
+        const cInfo = opt.cardCode ? catalog.byCode.get(opt.cardCode) : undefined;
+        if (baseCleared.villain && baseCleared.villain.sideSchemes.length > 0) {
+          return {
+            ...baseCleared,
+            pendingEventTarget: {
+              id: uid("ev"),
+              playerId: player.id,
+              cardCode: opt.cardCode ?? "",
+              cardName: cInfo?.name ?? opt.label,
+              kind: "thwart",
+              targetScope: "scheme",
+              amount: amt,
+              isThwart: false,
+            },
+          };
+        }
         return removeThreatFromTarget(
           baseCleared,
           { kind: "mainScheme" },
           amt,
-          `${player.name} (${opt.label})`,
+          `${player.name} (${cInfo?.name ?? opt.label})`,
           catalog
         );
       }
@@ -6372,7 +6559,7 @@ export function applyGameAction(
             }
           : p
       );
-      return {
+      let afterForm: GameState = {
         ...state,
         players,
         log: pushLog(
@@ -6384,6 +6571,77 @@ export function applyGameAction(
         ),
         updatedAt: now,
       };
+
+      // Multi-form identity responses (Ant-Man Tiny -1 threat, Ant-Man Giant 1 dmg, Scott Lang heal 1!)
+      const formEff = getFormChangeResponseEffect(newCard);
+      const formP = afterForm.players.find((p) => p.id === target.id);
+      if (formEff && formP) {
+        if (formEff.kind === "heal_self") {
+          const nextHp = Math.min(formP.maxHp, formP.hp + formEff.amount);
+          afterForm = {
+            ...afterForm,
+            players: afterForm.players.map((p) =>
+              p.id === formP.id ? { ...p, hp: nextHp } : p
+            ),
+            log: pushLog(
+              afterForm.log,
+              newCard.name,
+              `💚 Resposta de canvi de forma: cura +${formEff.amount} PV (${nextHp}/${formP.maxHp} PV).`
+            ),
+          };
+        } else if (formEff.kind === "tough_self") {
+          afterForm = {
+            ...afterForm,
+            players: afterForm.players.map((p) =>
+              p.id === formP.id ? { ...p, status: { ...p.status, tough: true } } : p
+            ),
+            log: pushLog(afterForm.log, newCard.name, "🛡️ Resposta de canvi de forma: guanya DUR!"),
+          };
+        } else if (formEff.kind === "damage_enemy" && afterForm.villain) {
+          const minions = afterForm.players.flatMap((p) => p.engagedMinions);
+          const spec: PendingEventTargetState = {
+            id: uid("ev"),
+            playerId: formP.id,
+            cardCode: newCard.code,
+            cardName: newCard.name,
+            kind: "attack",
+            targetScope: "enemy",
+            amount: formEff.amount,
+            isAttack: false,
+          };
+          afterForm =
+            minions.length === 0
+              ? applyGameAction(
+                  { ...afterForm, pendingEventTarget: spec },
+                  { type: "RESOLVE_EVENT_TARGET", attackTarget: { kind: "villain" } },
+                  catalog,
+                  allCards
+                )
+              : { ...afterForm, pendingEventTarget: spec };
+        } else if (formEff.kind === "remove_threat" && afterForm.villain) {
+          const spec: PendingEventTargetState = {
+            id: uid("ev"),
+            playerId: formP.id,
+            cardCode: newCard.code,
+            cardName: newCard.name,
+            kind: "thwart",
+            targetScope: "scheme",
+            amount: formEff.amount,
+            isThwart: false,
+          };
+          afterForm =
+            afterForm.villain.sideSchemes.length === 0
+              ? applyGameAction(
+                  { ...afterForm, pendingEventTarget: spec },
+                  { type: "RESOLVE_EVENT_TARGET", thwartTarget: { kind: "mainScheme" } },
+                  catalog,
+                  allCards
+                )
+              : { ...afterForm, pendingEventTarget: spec };
+        }
+      }
+
+      return afterForm;
     }
 
     case "FLIP_PLAY_CARD": {

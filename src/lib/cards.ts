@@ -1908,3 +1908,101 @@ export function getPlayerAoeDamageInfo(card?: CardData): PlayerAoeAbility | null
     discardToughFirst: /discarding all tough status cards/i.test(en) || undefined,
   };
 }
+
+export type FormChangeResponseEffect =
+  | { kind: "damage_enemy"; amount: number }
+  | { kind: "remove_threat"; amount: number }
+  | { kind: "heal_self"; amount: number }
+  | { kind: "tough_self" };
+
+/**
+ * Detects identity "After you change to this form" responses
+ * (She-Hulk 2 dmg to an enemy, Ant-Man Tiny -1 threat, Ant-Man Giant 1 dmg, Scott Lang heal 1, Colossus tough).
+ */
+export function getFormChangeResponseEffect(card?: CardData): FormChangeResponseEffect | null {
+  if (!card || !["hero", "alter_ego"].includes(card.type_code)) return null;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  if (!en || !/after you change to this form/i.test(en)) return null;
+
+  const afterClause = en.slice(en.search(/after you change to this form/i)).split(/[.!]/)[0] || "";
+  const dmgMatch = afterClause.match(/deal (\d+) damage to an enemy/i);
+  if (dmgMatch) return { kind: "damage_enemy", amount: parseInt(dmgMatch[1], 10) };
+
+  const thwMatch = afterClause.match(/remove (\d+) threat from a scheme/i);
+  if (thwMatch) return { kind: "remove_threat", amount: parseInt(thwMatch[1], 10) };
+
+  const healMatch = afterClause.match(/heal (\d+) damage from/i);
+  if (healMatch && !/for each/i.test(afterClause)) {
+    return { kind: "heal_self", amount: parseInt(healMatch[1], 10) };
+  }
+
+  if (/give [^.]*a tough status card/i.test(afterClause)) {
+    return { kind: "tough_self" };
+  }
+
+  return null;
+}
+
+/**
+ * Detects unconditional targeted "After <Ally> enters play" responses
+ * (Mockingbird stun an enemy, Dazzler confuse an enemy, Agent 13 -2 threat,
+ * Valkyrie 2/3 dmg to a minion, Marrow 2 dmg to an enemy, Spider-Woman 52033 1 dmg).
+ */
+export function getAllyEntersPlayAutoEffect(
+  card?: CardData,
+  paidResources?: { energy: number; physical: number; mental: number; wild: number }
+): {
+  kind: "attack" | "thwart";
+  targetScope: "enemy" | "minion" | "scheme";
+  amount: number;
+  stunTarget?: boolean;
+  confuseTarget?: boolean;
+  note?: string;
+} | null {
+  if (!card || card.type_code !== "ally") return null;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  if (!en || !/after [^.]*enters play/i.test(en)) return null;
+
+  // Skip multi-choice or conditional-form/discard allies (Nick Fury, Professor X, Wasp, Lockheed, Captain Marvel, Bob)
+  if (/choose one|discard the top|if you are in| or remove /i.test(en)) return null;
+
+  const afterClause = en.slice(en.search(/after [^.]*enters play/i)).split(/[.!]/)[0] || "";
+  const hasRes = (r: "energy" | "physical" | "mental") =>
+    Boolean(paidResources && (paidResources[r] > 0 || paidResources.wild > 0));
+
+  if (/\bstun an enemy\b/i.test(afterClause)) {
+    return { kind: "attack", targetScope: "enemy", amount: 0, stunTarget: true };
+  }
+  if (/\bconfuse an enemy\b/i.test(afterClause)) {
+    return { kind: "attack", targetScope: "enemy", amount: 0, confuseTarget: true };
+  }
+
+  const dmgMatch = afterClause.match(/deal (\d+) damage to (an enemy|a minion)\b/i);
+  if (dmgMatch && !/for each/i.test(afterClause)) {
+    let amount = parseInt(dmgMatch[1], 10);
+    let note: string | undefined;
+    const paidUp = afterClause.match(
+      /\((\d+) damage instead if you paid for this card using (?:a |an )?\[(energy|physical|mental)\]/i
+    );
+    if (paidUp) {
+      const req = paidUp[2].toLowerCase() as "energy" | "physical" | "mental";
+      if (hasRes(req)) {
+        amount = parseInt(paidUp[1], 10);
+        note = `bonificat per recurs [${req}]`;
+      }
+    }
+    return {
+      kind: "attack",
+      targetScope: dmgMatch[2].toLowerCase() === "a minion" ? "minion" : "enemy",
+      amount,
+      note,
+    };
+  }
+
+  const thwMatch = afterClause.match(/remove (\d+) threat from a scheme\b/i);
+  if (thwMatch && !/for each/i.test(afterClause)) {
+    return { kind: "thwart", targetScope: "scheme", amount: parseInt(thwMatch[1], 10) };
+  }
+
+  return null;
+}

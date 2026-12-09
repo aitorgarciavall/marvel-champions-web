@@ -1045,7 +1045,15 @@ export function GameTable({
                   <span className="text-sm font-black text-white">
                     {activeEventTarget
                       ? activeEventTarget.kind === "attack"
-                        ? `⚡ ${activeEventTarget.cardName} (${activeEventTarget.amount} dany) — Tria l'enemic objectiu:`
+                        ? activeEventTarget.amount === 0
+                          ? `⚡ ${activeEventTarget.cardName} (${
+                              activeEventTarget.stunTarget
+                                ? "Atordir enemic"
+                                : activeEventTarget.confuseTarget
+                                ? "Confondre enemic"
+                                : "Efecte"
+                            }) — Tria l'enemic objectiu:`
+                          : `⚡ ${activeEventTarget.cardName} (${activeEventTarget.amount} dany) — Tria l'enemic objectiu:`
                         : `⚡ ${activeEventTarget.cardName} (-${activeEventTarget.amount} amenaça) — Tria el pla:`
                       : isPickingAttackTarget
                       ? `${pendingTarget!.label} ataca (ATC ${pendingTarget!.power}) — Tria l'objectiu:`
