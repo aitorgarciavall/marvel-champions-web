@@ -4,4 +4,4 @@
  *
  * RULE: Increment this version (and package.json) every time a user prompt is resolved!
  */
-export const APP_VERSION = "1.0.1";
+export const APP_VERSION = "1.0.2";

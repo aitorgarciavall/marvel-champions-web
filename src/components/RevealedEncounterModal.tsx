@@ -10,8 +10,9 @@ import {
   ShieldAlert,
   ShieldCheck,
   FileWarning,
+  Eye,
 } from "lucide-react";
-import type { GameState, PlayerState, RevealedEncounterAlert } from "@/types/marvel";
+import type { CardData, GameState, PlayerState, RevealedEncounterAlert } from "@/types/marvel";
 import {
   canCardCancelRevealedEncounter,
   cleanCardText,
@@ -43,6 +44,7 @@ interface RevealedEncounterModalProps {
     bonusResources: number;
     freePlay?: boolean;
   }) => void;
+  onInspectCard?: (card: CardData) => void;
 }
 
 export function RevealedEncounterModal({
@@ -59,6 +61,7 @@ export function RevealedEncounterModal({
   onTriggerVillainAttack,
   onTriggerVillainScheme,
   onCancelWithInterrupt,
+  onInspectCard,
 }: RevealedEncounterModalProps) {
   const [selectedInterruptKey, setSelectedInterruptKey] = useState<string | null>(null);
   const [paymentUids, setPaymentUids] = useState<string[]>([]);
@@ -168,7 +171,9 @@ export function RevealedEncounterModal({
               src={imgUrl}
               alt={card.name}
               referrerPolicy="no-referrer"
-              className="max-h-80 rounded-xl border-2 border-black shadow-[5px_5px_0_#000] object-contain"
+              onClick={() => onInspectCard?.(card)}
+              title="Clic per inspeccionar en gran"
+              className="max-h-80 rounded-xl border-2 border-black shadow-[5px_5px_0_#000] object-contain cursor-pointer hover:scale-[1.02] transition"
             />
           ) : (
             <div className="w-56 h-72 rounded-xl bg-orange-950/60 border-2 border-black flex items-center justify-center text-sm text-orange-200 p-4 text-center">
@@ -227,10 +232,22 @@ export function RevealedEncounterModal({
             {activeInterrupt && activeInterrupt.info && (
               <div className="rounded-xl bg-[#0d3b26] border-2 border-black p-3 space-y-2.5 shadow-[4px_4px_0_#000]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-black text-[#ffde00]">
+                  <div className="flex items-center gap-1.5 text-xs font-black text-[#ffde00] flex-wrap">
                     <ShieldCheck className="w-4 h-4 text-[#16c963]" />
-                    ⚡ INTERRUPCIÓ ({activeInterrupt.source === "playArea" ? "EN JOC" : "A LA MÀ"}): &laquo;
-                    {activeInterrupt.info.name}&raquo; (Cost {interruptCost})
+                    <span>
+                      ⚡ INTERRUPCIÓ ({activeInterrupt.source === "playArea" ? "EN JOC" : "A LA MÀ"}): &laquo;
+                      {activeInterrupt.info.name}&raquo; (Cost {interruptCost})
+                    </span>
+                    {onInspectCard && (
+                      <button
+                        type="button"
+                        onClick={() => onInspectCard(activeInterrupt.info!)}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-sky-300 text-[10px] font-bold cursor-pointer"
+                        title={`Veure «${activeInterrupt.info.name}» en gran`}
+                      >
+                        <Eye className="w-3 h-3" /> Veure
+                      </button>
+                    )}
                   </div>
                   <span
                     className={`px-2 py-0.5 rounded text-[10px] font-black border border-black ${
@@ -251,21 +268,32 @@ export function RevealedEncounterModal({
                         `${activeInterrupt.player.id}:${activeInterrupt.source}:${activeInterrupt.inst.uid}` ===
                         key;
                       return (
-                        <button
-                          key={key}
-                          onClick={() => {
-                            setSelectedInterruptKey(key);
-                            setPaymentUids([]);
-                            setBonusResources(0);
-                          }}
-                          className={`px-2 py-1 text-[10px] font-black cursor-pointer ${
-                            isSel
-                              ? "bg-[#ffde00] text-black"
-                              : "bg-slate-900 text-slate-200"
-                          }`}
-                        >
-                          {opt.info?.name} ({opt.source === "playArea" ? "taula" : "mà"})
-                        </button>
+                        <div key={key} className="inline-flex items-center gap-0.5">
+                          <button
+                            onClick={() => {
+                              setSelectedInterruptKey(key);
+                              setPaymentUids([]);
+                              setBonusResources(0);
+                            }}
+                            className={`px-2 py-1 text-[10px] font-black cursor-pointer ${
+                              isSel
+                                ? "bg-[#ffde00] text-black"
+                                : "bg-slate-900 text-slate-200"
+                            }`}
+                          >
+                            {opt.info?.name} ({opt.source === "playArea" ? "taula" : "mà"})
+                          </button>
+                          {onInspectCard && opt.info && (
+                            <button
+                              type="button"
+                              onClick={() => onInspectCard(opt.info!)}
+                              className="p-1 bg-slate-900 hover:bg-slate-800 text-sky-300 cursor-pointer"
+                              title={`Veure «${opt.info.name}» en gran`}
+                            >
+                              <Eye className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
                       );
                     })}
                   </div>
@@ -303,20 +331,31 @@ export function RevealedEncounterModal({
                             "🧠".repeat(res.mental) +
                             "✨".repeat(res.wild);
                           return (
-                            <button
-                              key={hc.uid}
-                              disabled={Boolean(val.blockedReason)}
-                              onClick={() => togglePayCard(hc.uid)}
-                              className={`px-2 py-1 text-[10px] font-black cursor-pointer disabled:opacity-35 ${
-                                picked
-                                  ? "bg-[#ffde00] text-black"
-                                  : "bg-[#09122b] text-slate-200 hover:bg-slate-800"
-                              }`}
-                            >
-                              {picked ? "✓ " : ""}
-                              {pInfo?.name ?? hc.code} ({icons || `+${val.count}`}
-                              {val.bonusLabel ? ` ${val.bonusLabel}` : ""})
-                            </button>
+                            <div key={hc.uid} className="inline-flex items-center gap-0.5">
+                              <button
+                                disabled={Boolean(val.blockedReason)}
+                                onClick={() => togglePayCard(hc.uid)}
+                                className={`px-2 py-1 text-[10px] font-black cursor-pointer disabled:opacity-35 ${
+                                  picked
+                                    ? "bg-[#ffde00] text-black"
+                                    : "bg-[#09122b] text-slate-200 hover:bg-slate-800"
+                                }`}
+                              >
+                                {picked ? "✓ " : ""}
+                                {pInfo?.name ?? hc.code} ({icons || `+${val.count}`}
+                                {val.bonusLabel ? ` ${val.bonusLabel}` : ""})
+                              </button>
+                              {onInspectCard && pInfo && (
+                                <button
+                                  type="button"
+                                  onClick={() => onInspectCard(pInfo)}
+                                  className="p-1 bg-slate-900 hover:bg-slate-800 text-sky-300 cursor-pointer"
+                                  title={`Veure «${pInfo.name}» en gran`}
+                                >
+                                  <Eye className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
                           );
                         })}
                     </div>

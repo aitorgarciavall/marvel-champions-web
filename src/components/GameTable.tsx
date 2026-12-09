@@ -759,6 +759,7 @@ export function GameTable({
               state={state}
               catalog={catalog}
               onDispatch={onDispatch}
+              onInspectCard={(c) => setModalCard(c)}
             />
           )}
 
@@ -1759,18 +1760,52 @@ export function GameTable({
                               }
                             />
                             {bc.faceDown ? (
-                              <button
-                                onClick={() =>
-                                  onDispatch({ type: "REVEAL_BOOST_CARD", cardUid: bc.uid })
-                                }
-                                className="text-[10px] font-bold text-purple-300 hover:text-white cursor-pointer"
-                              >
-                                Revelar
-                              </button>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  onClick={() =>
+                                    onDispatch({ type: "REVEAL_BOOST_CARD", cardUid: bc.uid })
+                                  }
+                                  className="text-[10px] font-bold text-purple-300 hover:text-white cursor-pointer"
+                                >
+                                  Revelar
+                                </button>
+                                <button
+                                  onClick={() =>
+                                    onDispatch({
+                                      type: "MOVE_CARD",
+                                      fromZone: "boostCards",
+                                      toZone: "encounterDeck",
+                                      cardUid: bc.uid,
+                                      faceDown: true,
+                                    })
+                                  }
+                                  className="px-1 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[9px] font-bold text-slate-300 cursor-pointer"
+                                  title="Tornar aquesta carta d'impuls al cim del maço d'encontres"
+                                >
+                                  ↩ Maço
+                                </button>
+                              </div>
                             ) : (
-                              <span className="text-[10px] font-black text-amber-300">
-                                {"★".repeat(info?.boost ?? 0) || "0 ★"}
-                              </span>
+                              <div className="flex items-center gap-1">
+                                <span className="text-[10px] font-black text-amber-300">
+                                  {"★".repeat(info?.boost ?? 0) || "0 ★"}
+                                </span>
+                                <button
+                                  onClick={() =>
+                                    onDispatch({
+                                      type: "MOVE_CARD",
+                                      fromZone: "boostCards",
+                                      toZone: "encounterDeck",
+                                      cardUid: bc.uid,
+                                      faceDown: true,
+                                    })
+                                  }
+                                  className="px-1 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[9px] font-bold text-slate-300 cursor-pointer"
+                                  title="Tornar al cim del maço d'encontres"
+                                >
+                                  ↩
+                                </button>
+                              </div>
                             )}
                           </div>
                         );
@@ -2694,18 +2729,36 @@ export function GameTable({
                                   })
                                 }
                               />
-                              <button
-                                onClick={() =>
-                                  onDispatch({
-                                    type: "REVEAL_ENCOUNTER_CARD",
-                                    playerId: player.id,
-                                    cardUid: ec.uid,
-                                  })
-                                }
-                                className="px-2 py-0.5 rounded bg-orange-600 hover:bg-orange-500 text-[10px] font-bold text-white cursor-pointer"
-                              >
-                                Revelar
-                              </button>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  onClick={() =>
+                                    onDispatch({
+                                      type: "REVEAL_ENCOUNTER_CARD",
+                                      playerId: player.id,
+                                      cardUid: ec.uid,
+                                    })
+                                  }
+                                  className="px-2 py-0.5 rounded bg-orange-600 hover:bg-orange-500 text-[10px] font-bold text-white cursor-pointer"
+                                >
+                                  Revelar
+                                </button>
+                                <button
+                                  onClick={() =>
+                                    onDispatch({
+                                      type: "MOVE_CARD",
+                                      fromZone: "dealtEncounter",
+                                      toZone: "encounterDeck",
+                                      playerId: player.id,
+                                      cardUid: ec.uid,
+                                      faceDown: true,
+                                    })
+                                  }
+                                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-slate-300 cursor-pointer"
+                                  title="Tornar aquesta carta d'encontre al cim de la baralla d'encontres"
+                                >
+                                  ↩ Maço
+                                </button>
+                              </div>
                             </div>
                           ))}
 
@@ -4509,39 +4562,77 @@ export function GameTable({
                         onClick={() => info && setModalCard(info)}
                       />
                       <div className="flex items-center gap-1">
-                        {pileModal.zone !== "encounterDiscard" && pileModal.playerId && (
+                        {pileModal.zone === "encounterDiscard" ? (
                           <>
                             <button
                               onClick={() => {
                                 onDispatch({
                                   type: "MOVE_CARD",
-                                  fromZone: pileModal.zone,
-                                  toZone: "hand",
-                                  playerId: pileModal.playerId,
+                                  fromZone: "encounterDiscard",
+                                  toZone: "encounterDeck",
                                   cardUid: ci.uid,
+                                  faceDown: true,
                                 });
                                 setPileModal(null);
                               }}
-                              className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-[10px] font-bold text-white cursor-pointer"
+                              className="px-2 py-0.5 rounded bg-orange-600 hover:bg-orange-500 text-[10px] font-bold text-white cursor-pointer"
+                              title="Tornar aquesta carta al cim de la baralla d'encontres"
                             >
-                              A la Mà
+                              ↩ Al Maço
                             </button>
                             <button
                               onClick={() => {
                                 onDispatch({
                                   type: "MOVE_CARD",
-                                  fromZone: pileModal.zone,
-                                  toZone: "playArea",
-                                  playerId: pileModal.playerId,
+                                  fromZone: "encounterDiscard",
+                                  toZone: "dealtEncounter",
+                                  targetPlayerId: controlledPlayer.id,
                                   cardUid: ci.uid,
+                                  faceDown: true,
                                 });
                                 setPileModal(null);
                               }}
-                              className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-[10px] font-bold text-white cursor-pointer"
+                              className="px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-[10px] font-bold text-slate-200 cursor-pointer"
+                              title={`Repartir cap per avall a ${controlledPlayer.name}`}
                             >
-                              En Joc
+                              Repartir
                             </button>
                           </>
+                        ) : (
+                          pileModal.playerId && (
+                            <>
+                              <button
+                                onClick={() => {
+                                  onDispatch({
+                                    type: "MOVE_CARD",
+                                    fromZone: pileModal.zone,
+                                    toZone: "hand",
+                                    playerId: pileModal.playerId,
+                                    cardUid: ci.uid,
+                                  });
+                                  setPileModal(null);
+                                }}
+                                className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-[10px] font-bold text-white cursor-pointer"
+                              >
+                                A la Mà
+                              </button>
+                              <button
+                                onClick={() => {
+                                  onDispatch({
+                                    type: "MOVE_CARD",
+                                    fromZone: pileModal.zone,
+                                    toZone: "playArea",
+                                    playerId: pileModal.playerId,
+                                    cardUid: ci.uid,
+                                  });
+                                  setPileModal(null);
+                                }}
+                                className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-[10px] font-bold text-white cursor-pointer"
+                              >
+                                En Joc
+                              </button>
+                            </>
+                          )
                         )}
                       </div>
                     </div>
@@ -4628,6 +4719,7 @@ export function GameTable({
         onCancelWithInterrupt={(payload) =>
           onDispatch({ type: "CANCEL_REVEALED_ENCOUNTER", ...payload })
         }
+        onInspectCard={(c) => setModalCard(c)}
       />
 
       {/* CARD INSPECTOR MODAL */}

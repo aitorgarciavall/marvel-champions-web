@@ -14,7 +14,7 @@ import {
   Sparkles,
   Ban,
 } from "lucide-react";
-import type { GameState } from "@/types/marvel";
+import type { CardData, GameState } from "@/types/marvel";
 import {
   buildResourceEvalContext,
   countGlobalAmplifyIcons,
@@ -38,12 +38,14 @@ interface VillainActivationBannerProps {
   state: GameState;
   catalog: CardCatalogIndex;
   onDispatch: (action: GameAction) => void;
+  onInspectCard?: (card: CardData) => void;
 }
 
 export function VillainActivationBanner({
   state,
   catalog,
   onDispatch,
+  onInspectCard,
 }: VillainActivationBannerProps) {
   const [payingInterrupt, setPayingInterrupt] = useState<{
     kind: "prevent_damage" | "cancel_boost" | "reduce_threat";
@@ -504,71 +506,104 @@ export function VillainActivationBanner({
           </div>
           <div className="flex flex-wrap gap-2">
             {dmgPrevOptions.map((opt) => (
-              <button
-                key={`${opt.source}:${opt.inst.uid}`}
-                onClick={() =>
-                  triggerOrPay({
-                    kind: "prevent_damage",
-                    actorPlayerId: opt.player.id,
-                    source: opt.source,
-                    cardUid: opt.inst.uid,
-                    cost: opt.meta.cost,
-                  })
-                }
-                className="px-3 py-1.5 bg-[#ffde00] hover:bg-[#ffe838] text-black text-xs font-black cursor-pointer"
-                title={opt.info.text ?? ""}
-              >
-                🛡️ {opt.info.name}
-                {opt.source === "hand" ? ` (cost ${opt.meta.cost})` : ""} →{" "}
-                {opt.meta.preventAll
-                  ? "Evitar TOT el dany!"
-                  : opt.meta.isDefenseBonus
-                  ? `+${opt.meta.amount} DEF (-${opt.meta.amount} dany)`
-                  : `-${opt.meta.amount} dany`}
-              </button>
+              <div key={`${opt.source}:${opt.inst.uid}`} className="inline-flex items-center gap-0.5">
+                <button
+                  onClick={() =>
+                    triggerOrPay({
+                      kind: "prevent_damage",
+                      actorPlayerId: opt.player.id,
+                      source: opt.source,
+                      cardUid: opt.inst.uid,
+                      cost: opt.meta.cost,
+                    })
+                  }
+                  className="px-3 py-1.5 bg-[#ffde00] hover:bg-[#ffe838] text-black text-xs font-black cursor-pointer"
+                  title={opt.info.text ?? ""}
+                >
+                  🛡️ {opt.info.name}
+                  {opt.source === "hand" ? ` (cost ${opt.meta.cost})` : ""} →{" "}
+                  {opt.meta.preventAll
+                    ? "Evitar TOT el dany!"
+                    : opt.meta.isDefenseBonus
+                    ? `+${opt.meta.amount} DEF (-${opt.meta.amount} dany)`
+                    : `-${opt.meta.amount} dany`}
+                </button>
+                {onInspectCard && (
+                  <button
+                    type="button"
+                    onClick={() => onInspectCard(opt.info)}
+                    className="p-1.5 bg-slate-900 hover:bg-slate-800 text-sky-300 cursor-pointer"
+                    title={`Veure «${opt.info.name}» en gran`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             ))}
 
             {activeFaceUpBoost &&
               boostCancelOptions.map((opt) => (
-                <button
-                  key={`boost:${opt.source}:${opt.inst.uid}`}
-                  onClick={() =>
-                    triggerOrPay({
-                      kind: "cancel_boost",
-                      actorPlayerId: opt.player.id,
-                      source: opt.source,
-                      cardUid: opt.inst.uid,
-                      boostCardUid: activeFaceUpBoost.uid,
-                      cost: opt.meta.cost,
-                    })
-                  }
-                  className="flex items-center gap-1 px-2.5 py-1 bg-purple-400 hover:bg-purple-300 text-black text-[11px] font-black cursor-pointer"
-                  title={opt.info.text ?? ""}
-                >
-                  <Ban className="w-3 h-3" /> {opt.info.name}
-                  {opt.source === "hand" ? ` (${opt.meta.cost})` : ""} → Anul·lar Impuls!
-                </button>
+                <div key={`boost:${opt.source}:${opt.inst.uid}`} className="inline-flex items-center gap-0.5">
+                  <button
+                    onClick={() =>
+                      triggerOrPay({
+                        kind: "cancel_boost",
+                        actorPlayerId: opt.player.id,
+                        source: opt.source,
+                        cardUid: opt.inst.uid,
+                        boostCardUid: activeFaceUpBoost.uid,
+                        cost: opt.meta.cost,
+                      })
+                    }
+                    className="flex items-center gap-1 px-2.5 py-1.5 bg-purple-400 hover:bg-purple-300 text-black text-xs font-black cursor-pointer"
+                    title={opt.info.text ?? ""}
+                  >
+                    <Ban className="w-3 h-3" /> {opt.info.name}
+                    {opt.source === "hand" ? ` (${opt.meta.cost})` : ""} → Anul·lar Impuls!
+                  </button>
+                  {onInspectCard && (
+                    <button
+                      type="button"
+                      onClick={() => onInspectCard(opt.info)}
+                      className="p-1.5 bg-slate-900 hover:bg-slate-800 text-sky-300 cursor-pointer"
+                      title={`Veure «${opt.info.name}» en gran`}
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               ))}
 
             {schemePrevOptions.map((opt, idx) => (
-              <button
-                key={`sch:${opt.source}:${opt.inst?.uid ?? idx}`}
-                onClick={() =>
-                  triggerOrPay({
-                    kind: "reduce_threat",
-                    actorPlayerId: opt.player.id,
-                    source: opt.source,
-                    cardUid: opt.inst?.uid,
-                    cost: opt.meta.cost,
-                  })
-                }
-                className="px-2.5 py-1 bg-[#ffde00] hover:bg-[#ffe838] text-black text-[11px] font-black cursor-pointer"
-                title={opt.info.text ?? ""}
-              >
-                📋 {opt.info.name}
-                {opt.source === "hand" ? ` (cost ${opt.meta.cost})` : ""} →{" "}
-                {opt.meta.preventAll ? "Evitar amenaça!" : `-${opt.meta.amount} amenaça`}
-              </button>
+              <div key={`sch:${opt.source}:${opt.inst?.uid ?? idx}`} className="inline-flex items-center gap-0.5">
+                <button
+                  onClick={() =>
+                    triggerOrPay({
+                      kind: "reduce_threat",
+                      actorPlayerId: opt.player.id,
+                      source: opt.source,
+                      cardUid: opt.inst?.uid,
+                      cost: opt.meta.cost,
+                    })
+                  }
+                  className="px-2.5 py-1.5 bg-[#ffde00] hover:bg-[#ffe838] text-black text-xs font-black cursor-pointer"
+                  title={opt.info.text ?? ""}
+                >
+                  📋 {opt.info.name}
+                  {opt.source === "hand" ? ` (cost ${opt.meta.cost})` : ""} →{" "}
+                  {opt.meta.preventAll ? "Evitar amenaça!" : `-${opt.meta.amount} amenaça`}
+                </button>
+                {onInspectCard && (
+                  <button
+                    type="button"
+                    onClick={() => onInspectCard(opt.info)}
+                    className="p-1.5 bg-slate-900 hover:bg-slate-800 text-sky-300 cursor-pointer"
+                    title={`Veure «${opt.info.name}» en gran`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             ))}
           </div>
 
@@ -631,29 +666,40 @@ export function VillainActivationBanner({
                       "🧠".repeat(pr.mental) +
                       "✨".repeat(pr.wild);
                     return (
-                      <button
-                        key={hc.uid}
-                        disabled={Boolean(evalRes.blockedReason)}
-                        onClick={() =>
-                          setPayingInterrupt((p) =>
-                            p
-                              ? {
-                                  ...p,
-                                  paymentUids: picked
-                                    ? p.paymentUids.filter((x) => x !== hc.uid)
-                                    : [...p.paymentUids, hc.uid],
-                                }
-                              : null
-                          )
-                        }
-                        className={`px-2 py-0.5 text-[10px] font-black cursor-pointer disabled:opacity-35 ${
-                          picked ? "bg-[#ffde00] text-black" : "bg-[#09122b] text-slate-200"
-                        }`}
-                      >
-                        {picked ? "✓ " : ""}
-                        {pInfo?.name} ({icons || `+${evalRes.count}`}
-                        {evalRes.bonusLabel ? ` ${evalRes.bonusLabel}` : ""})
-                      </button>
+                      <div key={hc.uid} className="inline-flex items-center gap-0.5">
+                        <button
+                          disabled={Boolean(evalRes.blockedReason)}
+                          onClick={() =>
+                            setPayingInterrupt((p) =>
+                              p
+                                ? {
+                                    ...p,
+                                    paymentUids: picked
+                                      ? p.paymentUids.filter((x) => x !== hc.uid)
+                                      : [...p.paymentUids, hc.uid],
+                                  }
+                                : null
+                            )
+                          }
+                          className={`px-2 py-0.5 text-[10px] font-black cursor-pointer disabled:opacity-35 ${
+                            picked ? "bg-[#ffde00] text-black" : "bg-[#09122b] text-slate-200"
+                          }`}
+                        >
+                          {picked ? "✓ " : ""}
+                          {pInfo?.name} ({icons || `+${evalRes.count}`}
+                          {evalRes.bonusLabel ? ` ${evalRes.bonusLabel}` : ""})
+                        </button>
+                        {onInspectCard && pInfo && (
+                          <button
+                            type="button"
+                            onClick={() => onInspectCard(pInfo)}
+                            className="p-0.5 bg-slate-900 hover:bg-slate-800 text-sky-300 cursor-pointer"
+                            title={`Veure «${pInfo.name}» en gran`}
+                          >
+                            <Eye className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
               </div>

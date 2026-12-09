@@ -5804,35 +5804,28 @@ export function applyGameAction(
 
       const destPlayerId = action.targetPlayerId ?? action.playerId;
       const destArr = getZoneArray(nextState, action.toZone, destPlayerId);
+      const isResetPile =
+        action.toZone === "discard" ||
+        action.toZone === "encounterDiscard" ||
+        action.toZone === "deck" ||
+        action.toZone === "encounterDeck";
       const moved: CardInstance = {
         ...found,
-        faceDown: action.faceDown ?? false,
-        exhausted:
-          action.toZone === "discard" ||
-          action.toZone === "encounterDiscard" ||
-          action.toZone === "hand"
-            ? false
-            : found.exhausted,
-        damage:
-          action.toZone === "discard" ||
-          action.toZone === "encounterDiscard" ||
-          action.toZone === "hand"
-            ? 0
-            : found.damage,
-        threat:
-          action.toZone === "discard" || action.toZone === "encounterDiscard"
-            ? 0
-            : found.threat,
-        status:
-          action.toZone === "discard" || action.toZone === "encounterDiscard"
-            ? emptyStatus()
-            : found.status,
+        faceDown:
+          action.toZone === "encounterDeck" || action.toZone === "deck"
+            ? true
+            : action.faceDown ?? false,
+        exhausted: isResetPile || action.toZone === "hand" ? false : found.exhausted,
+        damage: isResetPile || action.toZone === "hand" ? 0 : found.damage,
+        threat: isResetPile ? 0 : found.threat,
+        status: isResetPile ? emptyStatus() : found.status,
       };
 
       const isTopPile =
         action.toZone === "discard" ||
         action.toZone === "encounterDiscard" ||
-        action.toZone === "deck";
+        action.toZone === "deck" ||
+        action.toZone === "encounterDeck";
       const nextDest = isTopPile ? [moved, ...destArr] : [...destArr, moved];
       nextState = setZoneArray(nextState, action.toZone, nextDest, destPlayerId);
 
@@ -5862,12 +5855,15 @@ export function applyGameAction(
       const actor =
         state.players.find((p) => p.id === (action.playerId ?? destPlayerId))?.name ??
         "Tauler";
+      const keepSecret = action.fromZone === "dealtEncounter" && found.faceDown;
       return {
         ...nextState,
         log: pushLog(
           nextState.log,
           actor,
-          `mou "${cardInfo?.name ?? found.code}" (${action.fromZone} → ${action.toZone}).`
+          keepSecret && action.toZone === "encounterDeck"
+            ? "retorna 1 carta d'encontre cap per avall al cim del maço d'encontres."
+            : `mou "${cardInfo?.name ?? found.code}" (${action.fromZone} → ${action.toZone}).`
         ),
         updatedAt: now,
       };
