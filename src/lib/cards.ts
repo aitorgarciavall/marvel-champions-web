@@ -890,7 +890,10 @@ export function hasVillainAttackDrawInterrupt(card?: CardData): boolean {
   return /when the villain initiates an attack against you.*draw 1 card/i.test(en);
 }
 
-/** E2: Detects cards in hand or playArea that prevent/reduce attack damage (Backflip, Shield Block, Energy Barrier, Defensive Stance...) */
+/** E2: Detects cards in hand or playArea that prevent/reduce attack damage or grant +DEF for an attack
+ * (Backflip, Shield Block, Energy Barrier, Defensive Stance, Side Step, Wiggle Room, Cosmic Flight,
+ * Magic Shield, Warning, Expert Defense, Desperate Defense, Never Back Down, Crosscounter...)
+ */
 export function getDamagePreventionInfo(
   card: CardData | undefined,
   source: "hand" | "playArea",
@@ -902,6 +905,8 @@ export function getDamagePreventionInfo(
   requiresExhaust: boolean;
   discardsSelf: boolean;
   consumesUse: boolean;
+  isDefenseBonus?: boolean;
+  bonusDraw?: number;
 } | null {
   if (!card) return null;
   if (source === "hand" && card.type_code !== "event") return null;
@@ -910,19 +915,54 @@ export function getDamagePreventionInfo(
   const en = stripHtmlKeepIcons(card.real_text || "");
   if (!en || !/\bInterrupt\b/i.test(en)) return null;
   if (/\bHero Interrupt\b/i.test(en) && isAlterEgo) return null;
-  if (!/prevent (?:all of that|all|that|\d+) damage|take no damage/i.test(en)) return null;
-  if (!/(?:would take|take any amount of) damage|from an attack/i.test(en)) return null;
 
-  const preventAll = /prevent all(?: of that)? damage/i.test(en);
-  const amtMatch = en.match(/prevent (\d+) (?:of that )?damage/i);
-  const amount = preventAll ? 99 : amtMatch ? parseInt(amtMatch[1], 10) : 2;
+  // Exclude non-defense threat/attack-boost interrupts
+  if (/when you play an \[\[attack\]\] event/i.test(en)) return null;
+  if (/when a treachery card is revealed/i.test(en)) return null;
+  if (/when any amount of threat would be placed/i.test(en)) return null;
+
+  const preventAll =
+    /prevent all(?: of that(?: attack's)?)? damage|take no damage from (?:that|this) attack/i.test(
+      en
+    ) && !/if you take no damage/i.test(en);
+
+  const prevNumMatch = en.match(/prevent (\d+) (?:of that )?damage/i);
+  const redNumMatch = en.match(
+    /reduce (?:that amount|that damage|the amount of damage(?: this attack deals)?) by (\d+)/i
+  );
+  const defBonusMatch = en.match(/gets? \+(\d+) DEF for (?:that|this) attack/i);
+
+  const isDamageTrigger =
+    /(?:would take|take any amount of|damage would be dealt|when (?:an enemy|the villain) attacks|when (?:your hero|you|[A-Z][a-z]+) defends against an attack)/i.test(
+      en
+    );
+
+  if (!isDamageTrigger) return null;
+  if (!preventAll && !prevNumMatch && !redNumMatch && !defBonusMatch) return null;
+
+  const isDefenseBonus = Boolean(!preventAll && !prevNumMatch && !redNumMatch && defBonusMatch);
+  const amount = preventAll
+    ? 99
+    : prevNumMatch
+    ? parseInt(prevNumMatch[1], 10)
+    : redNumMatch
+    ? parseInt(redNumMatch[1], 10)
+    : defBonusMatch
+    ? parseInt(defBonusMatch[1], 10)
+    : 2;
+
   const requiresExhaust = source === "playArea" && /\bexhaust\b/i.test(en);
   const consumesUse =
-    source === "playArea" && /remove 1 .*? counter/i.test(en) && getUsesCount(card) > 0;
+    source === "playArea" && /remove 1 [^.]*counter/i.test(en) && getUsesCount(card) > 0;
   const discardsSelf =
     source === "playArea" &&
-    /\bdiscard\s+(?:this card|Defensive Stance|Energy Barrier)/i.test(en) &&
+    /\bdiscard\b/i.test(en) &&
+    !/discard the top card/i.test(en) &&
     !consumesUse;
+  const bonusDraw =
+    source === "hand" && /\bdraw 1 card\b/i.test(en) && !/if you take no damage/i.test(en)
+      ? 1
+      : undefined;
 
   return {
     preventAll,
@@ -931,10 +971,12 @@ export function getDamagePreventionInfo(
     requiresExhaust,
     discardsSelf,
     consumesUse,
+    isDefenseBonus: isDefenseBonus || undefined,
+    bonusDraw,
   };
 }
 
-/** E4: Detects cards that cancel boost icons/abilities when a boost card is turned faceup */
+/** E4: Detects cards that cancel boost icons/abilities when a boost card is turned faceup / face up */
 export function canCardCancelBoost(
   card: CardData | undefined,
   source: "hand" | "playArea",
@@ -947,13 +989,13 @@ export function canCardCancelBoost(
   const en = stripHtmlKeepIcons(card.real_text || "");
   if (!en) return null;
   if (/\bHero (?:Interrupt|Response)\b/i.test(en) && isAlterEgo) return null;
-  if (!/boost card is turned faceup/i.test(en) || !/\bcancel\b/i.test(en)) return null;
+  if (!/boost card is turned face\s?up/i.test(en) || !/\bcancel\b/i.test(en)) return null;
 
   return {
     cost: source === "hand" ? card.cost ?? 0 : 0,
     requiresExhaust: source === "playArea" && /\bexhaust\b/i.test(en),
     discardsSelf: source === "playArea" && /\bdiscard\b/i.test(en),
-    dealsBackDamage: /deal 1 damage to the attacking enemy for each boost icon/i.test(en),
+    dealsBackDamage: /deal 1 damage to the (?:villain|attacking enemy) for each boost icon/i.test(en),
   };
 }
 

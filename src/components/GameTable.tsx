@@ -72,11 +72,13 @@ import {
   getCardResourceAbility,
   getCardResources,
   getCardStatModifiers,
+  getDamagePreventionInfo,
   getEventFormRestriction,
   getPlayerAoeDamageInfo,
   getResourceBonusHint,
   getResourceValueForTarget,
   getRetaliateValue,
+  getSchemePreventionInfo,
   getStatusCount,
   getUpgradeAttachmentTargetKind,
   getVictoryPoints,
@@ -4133,6 +4135,19 @@ export function GameTable({
                         info?.type_code === "player_side_scheme" &&
                           state.playerSideSchemePlayedThisRound
                       );
+                      const activeDefInterrupt =
+                        !activePending && state.pendingActivation && !state.pendingActivation.preventAllDamage
+                          ? state.pendingActivation.kind === "attack"
+                            ? getDamagePreventionInfo(info, "hand", controlledPlayer.isAlterEgo)
+                            : null
+                          : null;
+                      const activeSchInterrupt =
+                        !activePending && state.pendingActivation && !state.pendingActivation.preventAllDamage
+                          ? state.pendingActivation.kind === "scheme"
+                            ? getSchemePreventionInfo(info, "hand", controlledPlayer.isAlterEgo)
+                            : null
+                          : null;
+                      const isLiveCombatInterrupt = Boolean(activeDefInterrupt || activeSchInterrupt);
 
                       return (
                         <div
@@ -4162,6 +4177,8 @@ export function GameTable({
                                   ? "ring-2 ring-emerald-400 -translate-y-2"
                                   : isSelectedToPay
                                   ? "ring-2 ring-amber-400 -translate-y-2 brightness-110"
+                                  : isLiveCombatInterrupt
+                                  ? "ring-2 ring-[#ffde00] -translate-y-1.5 shadow-[0_0_14px_rgba(255,222,0,0.45)]"
                                   : "group-hover:-translate-y-2"
                               }`}
                               onClick={() => {
@@ -4254,7 +4271,11 @@ export function GameTable({
                                 <button
                                   disabled={blockedByForm || blockedByTeamUp || blockedByPssLimit}
                                   onClick={() => startPlayCard(hc, info)}
-                                  className="px-2 py-0.5 rounded bg-emerald-600/80 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-[10px] font-bold text-white cursor-pointer"
+                                  className={`px-2 py-0.5 rounded disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-[10px] font-bold cursor-pointer ${
+                                    isLiveCombatInterrupt
+                                      ? "bg-[#ffde00] hover:bg-[#ffe838] text-black font-black"
+                                      : "bg-emerald-600/80 hover:bg-emerald-500 text-white"
+                                  }`}
                                   title={
                                     blockedByForm
                                       ? formReq === "hero"
@@ -4264,6 +4285,8 @@ export function GameTable({
                                       ? `Carta d'Aliança: falten en joc ${missingTeamUp.join(", ")}`
                                       : blockedByPssLimit
                                       ? "Només es pot jugar 1 Pla Secundari de Jugador per ronda"
+                                      : isLiveCombatInterrupt
+                                      ? "Interrupció de defensa disponible per a l'activació actual del Vilà!"
                                       : "Jugar carta (declares la carta i pagues després)"
                                   }
                                 >
@@ -4275,6 +4298,14 @@ export function GameTable({
                                     ? "Aliança"
                                     : blockedByPssLimit
                                     ? "1/ronda"
+                                    : activeDefInterrupt
+                                    ? activeDefInterrupt.preventAll
+                                      ? "🛡️ Evitar TOT!"
+                                      : `🛡️ -${activeDefInterrupt.amount} dany`
+                                    : activeSchInterrupt
+                                    ? activeSchInterrupt.preventAll
+                                      ? "🛡️ Evitar pla!"
+                                      : `📋 -${activeSchInterrupt.amount} amenaça`
                                     : `Jugar${info?.cost ? ` (${info.cost})` : ""}`}
                                 </button>
                               ) : (

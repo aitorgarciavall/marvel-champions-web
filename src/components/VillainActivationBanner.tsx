@@ -497,10 +497,10 @@ export function VillainActivationBanner({
 
       {/* E2 / E4 / E5: Available Combat & Scheme Interrupts Strip */}
       {(dmgPrevOptions.length > 0 || boostCancelOptions.length > 0 || schemePrevOptions.length > 0) && (
-        <div className="rounded-xl bg-[#0d3b26] border-2 border-black p-2.5 space-y-2">
-          <div className="text-[11px] font-black uppercase text-[#ffde00] flex items-center gap-1.5">
+        <div className="rounded-xl bg-[#0d3b26] border-2 border-[#ffde00] p-3 space-y-2 shadow-[0_0_20px_rgba(255,222,0,0.25)]">
+          <div className="text-xs font-black uppercase text-[#ffde00] flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4 text-[#16c963]" />
-            Interrupcions disponibles (mà / taula):
+            ⚡ Interrupcions de Defensa disponibles — Juga-les ABANS d&apos;aplicar el resultat!
           </div>
           <div className="flex flex-wrap gap-2">
             {dmgPrevOptions.map((opt) => (
@@ -515,12 +515,16 @@ export function VillainActivationBanner({
                     cost: opt.meta.cost,
                   })
                 }
-                className="px-2.5 py-1 bg-[#16c963] hover:bg-[#22df74] text-black text-[11px] font-black cursor-pointer"
+                className="px-3 py-1.5 bg-[#ffde00] hover:bg-[#ffe838] text-black text-xs font-black cursor-pointer"
                 title={opt.info.text ?? ""}
               >
                 🛡️ {opt.info.name}
                 {opt.source === "hand" ? ` (cost ${opt.meta.cost})` : ""} →{" "}
-                {opt.meta.preventAll ? "Evitar TOT el dany!" : `-${opt.meta.amount} dany`}
+                {opt.meta.preventAll
+                  ? "Evitar TOT el dany!"
+                  : opt.meta.isDefenseBonus
+                  ? `+${opt.meta.amount} DEF (-${opt.meta.amount} dany)`
+                  : `-${opt.meta.amount} dany`}
               </button>
             ))}
 
@@ -658,19 +662,35 @@ export function VillainActivationBanner({
         </div>
       )}
 
-      {/* Resolve CTA */}
-      <div className="flex items-center justify-end gap-2 pt-1">
-        <button
-          onClick={() => onDispatch({ type: "RESOLVE_ACTIVATION" })}
-          className="flex items-center gap-1.5 px-4 py-2 bg-[#16c963] hover:bg-[#22df74] text-black text-xs font-black cursor-pointer"
-        >
-          <Check className="w-4 h-4" />
+      {/* Step-by-Step Official Resolve CTA: NEVER skip the post-boost interrupt window! */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <span className="text-[11px] text-amber-100/90 font-semibold">
           {anyFaceDown
-            ? "Revelar Impuls i Aplicar Resolució"
-            : act.kind === "attack"
-            ? `Aplicar ${previewNetDamage} de dany i descartar Impuls`
-            : `Sumar +${previewNetDamage} amenaça i descartar Impuls`}
-        </button>
+            ? "Pas 1: Tria la defensa (si en vols) i revela la carta d'Impuls abans d'aplicar el resultat."
+            : act.kind === "attack" && !act.preventAllDamage
+            ? "Pas 2: Revisa si tens interrupcions de defensa (a dalt o a la mà, ex. Voltereta hacia atrás) abans d'aplicar el dany."
+            : "Llest per finalitzar aquesta activació."}
+        </span>
+        {anyFaceDown ? (
+          <button
+            onClick={() => onDispatch({ type: "UPDATE_ACTIVATION", revealBoosts: true })}
+            className="flex items-center gap-1.5 px-4 py-2 bg-[#ffde00] hover:bg-[#ffe838] text-black text-xs font-black cursor-pointer"
+          >
+            <Eye className="w-4 h-4" /> Pas 1: Revelar Impuls (sense aplicar dany encara)
+          </button>
+        ) : (
+          <button
+            onClick={() => onDispatch({ type: "RESOLVE_ACTIVATION" })}
+            className="flex items-center gap-1.5 px-4 py-2 bg-[#16c963] hover:bg-[#22df74] text-black text-xs font-black cursor-pointer"
+          >
+            <Check className="w-4 h-4" />
+            {act.kind === "attack"
+              ? act.preventAllDamage
+                ? "Confirmar (0 dany — EVITAT!) i tancar"
+                : `Aplicar ${previewNetDamage} de dany i descartar Impuls`
+              : `Sumar +${previewNetDamage} amenaça i descartar Impuls`}
+          </button>
+        )}
       </div>
     </div>
   );

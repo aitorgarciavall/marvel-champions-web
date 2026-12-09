@@ -2903,6 +2903,73 @@ export function applyGameAction(
         updatedAt: now,
       };
 
+      // Automatic safety net: if a combat/scheme defense interrupt event (e.g. Backflip, Side Step, Wiggle Room, Expert Defense, Emergency...)
+      // is played directly from hand while a Villain Activation is active, apply its prevention to pendingActivation!
+      if (isEvent && afterPlayState.pendingActivation) {
+        const actNow = afterPlayState.pendingActivation;
+        if (actNow.kind === "attack") {
+          const prevInfo = getDamagePreventionInfo(targetInfo, "hand", player.isAlterEgo);
+          if (prevInfo) {
+            const nextAct = {
+              ...actNow,
+              preventAllDamage: prevInfo.preventAll ? true : actNow.preventAllDamage,
+              damageReduction: prevInfo.preventAll
+                ? actNow.damageReduction
+                : (actNow.damageReduction ?? 0) + prevInfo.amount,
+            };
+            let afterPrev: GameState = {
+              ...afterPlayState,
+              pendingActivation: nextAct,
+              log: pushLog(
+                afterPlayState.log,
+                targetInfo.name,
+                prevInfo.preventAll
+                  ? "🛡️ Interrupció de defensa: evita TOT el dany d'aquest atac!"
+                  : prevInfo.isDefenseBonus
+                  ? `🛡️ Interrupció de defensa: +${prevInfo.amount} DEF (-${prevInfo.amount} dany en aquest atac)!`
+                  : `🛡️ Interrupció de defensa: redueix el dany d'aquest atac en -${prevInfo.amount}!`,
+                "phase"
+              ),
+            };
+            if (prevInfo.bonusDraw) {
+              const pDraw = afterPrev.players.find((p) => p.id === player.id);
+              if (pDraw) {
+                const dr = drawFromPlayerDeck(pDraw, prevInfo.bonusDraw, afterPrev.log, afterPrev.villain);
+                afterPrev = {
+                  ...afterPrev,
+                  players: afterPrev.players.map((p) => (p.id === player.id ? dr.player : p)),
+                  villain: dr.villain,
+                  log: dr.log,
+                };
+              }
+            }
+            afterPlayState = afterPrev;
+          }
+        } else if (actNow.kind === "scheme") {
+          const schInfo = getSchemePreventionInfo(targetInfo, "hand", player.isAlterEgo);
+          if (schInfo) {
+            afterPlayState = {
+              ...afterPlayState,
+              pendingActivation: {
+                ...actNow,
+                preventAllDamage: schInfo.preventAll ? true : actNow.preventAllDamage,
+                threatReduction: schInfo.preventAll
+                  ? actNow.threatReduction
+                  : (actNow.threatReduction ?? 0) + schInfo.amount,
+              },
+              log: pushLog(
+                afterPlayState.log,
+                targetInfo.name,
+                schInfo.preventAll
+                  ? "🛡️ evita tota l'amenaça d'aquesta conspiració!"
+                  : `📋 redueix l'amenaça de la conspiració en -${schInfo.amount}!`,
+                "phase"
+              ),
+            };
+          }
+        }
+      }
+
       // Automatic resolution for cost-reduction events ("Welcome Aboard", Sure Gamble...)
       if (isEvent) {
         const evCost = getEventCostReductionInfo(targetInfo);
@@ -4776,6 +4843,7 @@ export function applyGameAction(
       const nextAct = { ...act };
       let effectLog = "";
       let bonusVillainDmg = 0;
+      let bonusDrawCount = 0;
 
       if (action.kind === "prevent_damage") {
         const prevInfo = getDamagePreventionInfo(
@@ -4787,10 +4855,14 @@ export function applyGameAction(
         if (prevInfo.preventAll) {
           nextAct.preventAllDamage = true;
           effectLog = `🛡️ evita TOT el dany d'aquest atac!`;
+        } else if (prevInfo.isDefenseBonus) {
+          nextAct.damageReduction = (nextAct.damageReduction ?? 0) + prevInfo.amount;
+          effectLog = `🛡️ +${prevInfo.amount} DEF (-${prevInfo.amount} dany en aquest atac)!`;
         } else {
           nextAct.damageReduction = (nextAct.damageReduction ?? 0) + prevInfo.amount;
           effectLog = `🛡️ redueix el dany en -${prevInfo.amount}!`;
         }
+        if (prevInfo.bonusDraw) bonusDrawCount = prevInfo.bonusDraw;
       } else if (action.kind === "cancel_boost" && action.boostCardUid) {
         const boostInfo = canCardCancelBoost(
           cardInfo,
@@ -4895,6 +4967,18 @@ export function applyGameAction(
         log: pushLog(state.log, actor.name, `usa "${cardInfo.name}" → ${effectLog}`, "phase"),
         updatedAt: now,
       };
+      if (bonusDrawCount > 0) {
+        const actorNow = nextState.players.find((p) => p.id === actor.id);
+        if (actorNow) {
+          const dr = drawFromPlayerDeck(actorNow, bonusDrawCount, nextState.log, nextState.villain);
+          nextState = {
+            ...nextState,
+            players: nextState.players.map((p) => (p.id === actor.id ? dr.player : p)),
+            villain: dr.villain,
+            log: pushLog(dr.log, cardInfo.name, `${actor.name} roba ${bonusDrawCount} carta!`),
+          };
+        }
+      }
       if (bonusVillainDmg > 0) {
         nextState = dealDamageToVillain(
           nextState,
