@@ -223,6 +223,38 @@ async function main() {
     console.log(`  ${pack.padEnd(28)}: ${cnt}`);
   }
 
+  // Verified manual overrides for HoH pages that use short relative filenames (e.g., 0a.jpg, c1b.jpg, s9a.jpg)
+  const MANUAL_FRONT_OVERRIDES = {
+    "14001b": "https://hallofheroeslcg.com/wp-content/uploads/2020/12/0a.jpg",
+    "21180b": "https://hallofheroeslcg.com/wp-content/uploads/2021/08/c1b.jpg",
+    "21182b": "https://hallofheroeslcg.com/wp-content/uploads/2021/08/c3b.jpg",
+    "21184b": "https://hallofheroeslcg.com/wp-content/uploads/2021/08/c8b.jpg",
+    "21186b": "https://hallofheroeslcg.com/wp-content/uploads/2021/08/c13b.jpg",
+    "21189b": "https://hallofheroeslcg.com/wp-content/uploads/2021/08/c19b.jpg",
+    "27102a": "https://hallofheroeslcg.com/wp-content/uploads/2022/03/s9a.jpg",
+    "27102b": "https://hallofheroeslcg.com/wp-content/uploads/2022/03/s9b.jpg",
+    "57005b": "https://hallofheroeslcg.com/wp-content/uploads/2025/11/56063b.jpg",
+    "57006b": "https://hallofheroeslcg.com/wp-content/uploads/2025/11/56064b.jpg",
+    "57044b": "https://hallofheroeslcg.com/wp-content/uploads/2025/11/56096b.jpg",
+    "57045b": "https://hallofheroeslcg.com/wp-content/uploads/2025/11/56097b.jpg",
+    "63001a": "https://hallofheroeslcg.com/wp-content/uploads/2026/08/e2-1.png",
+    "63001b": "https://hallofheroeslcg.com/wp-content/uploads/2026/08/e1-1.png",
+    "64001a": "https://hallofheroeslcg.com/wp-content/uploads/2026/08/2.png",
+    "64001b": "https://hallofheroeslcg.com/wp-content/uploads/2026/08/1.png",
+  };
+  const MANUAL_BACK_OVERRIDES = {
+    "14001a": "https://hallofheroeslcg.com/wp-content/uploads/2020/12/0a.jpg",
+    "27102a": "https://hallofheroeslcg.com/wp-content/uploads/2022/03/s9b.jpg",
+    "57005a": "https://hallofheroeslcg.com/wp-content/uploads/2025/11/56063b.jpg",
+    "57006a": "https://hallofheroeslcg.com/wp-content/uploads/2025/11/56064b.jpg",
+    "57044a": "https://hallofheroeslcg.com/wp-content/uploads/2025/11/56096b.jpg",
+    "57045a": "https://hallofheroeslcg.com/wp-content/uploads/2025/11/56097b.jpg",
+    "63001a": "https://hallofheroeslcg.com/wp-content/uploads/2026/08/e1-1.png",
+    "64001a": "https://hallofheroeslcg.com/wp-content/uploads/2026/08/1.png",
+  };
+  Object.assign(resolvedMap, MANUAL_FRONT_OVERRIDES);
+  Object.assign(resolvedBackMap, MANUAL_BACK_OVERRIDES);
+
   const outPath = path.join(process.cwd(), "src", "data", "hoh-images.json");
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(
