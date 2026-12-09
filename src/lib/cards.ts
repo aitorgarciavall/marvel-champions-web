@@ -60,6 +60,8 @@ export interface VillainOption {
   mainSchemes: CardData[];
   encounterCount: number;
   previewImage?: string | null;
+  isLeader?: boolean;
+  isMultiVillain?: boolean;
 }
 
 export interface ModularOption {
@@ -75,6 +77,7 @@ export interface CardCatalogIndex {
   heroes: HeroOption[];
   villains: VillainOption[];
   modulars: ModularOption[];
+  evidenceCards: CardData[];
 }
 
 export function buildCatalogIndex(cards: CardData[]): CardCatalogIndex {
@@ -103,10 +106,18 @@ export function buildCatalogIndex(cards: CardData[]): CardCatalogIndex {
     }
   }
 
-  // Villains: group by card_set_code where card_set_type_name_code === 'villain'
+  // Villains + Civil War Leaders: group by card_set_code
   const villainGroups = new Map<string, CardData[]>();
+  const evidenceCards: CardData[] = [];
   for (const c of cards) {
-    if (c.card_set_type_name_code === "villain" && c.card_set_code) {
+    if (c.type_code.startsWith("evidence_")) {
+      evidenceCards.push(c);
+    }
+    if (
+      (c.card_set_type_name_code === "villain" ||
+        c.card_set_type_name_code === "leader") &&
+      c.card_set_code
+    ) {
       const list = villainGroups.get(c.card_set_code) ?? [];
       list.push(c);
       villainGroups.set(c.card_set_code, list);
@@ -115,32 +126,49 @@ export function buildCatalogIndex(cards: CardData[]): CardCatalogIndex {
 
   const villains: VillainOption[] = [];
   for (const [setCode, setCards] of villainGroups.entries()) {
+    const isLeader = setCards.some(
+      (c) => c.type_code === "leader" || c.card_set_type_name_code === "leader"
+    );
     const stages = setCards
-      .filter((c) => c.type_code === "villain")
+      .filter((c) => c.type_code === "villain" || c.type_code === "leader")
       .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
-    // Prefer single non-a/b main schemes or 'b' side schemes, deduplicate by stage number
     const rawMainSchemes = setCards
       .filter((c) => c.type_code === "main_scheme")
       .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
 
-    // MarvelCDB often has both "01097" (double_sided) AND "01097a"/"01097b" split cards; prefer the canonical base code without a/b suffix if available
     const baseMainSchemes = rawMainSchemes.filter((c) => !/[ab]$/i.test(c.code));
-    const mainSchemes = baseMainSchemes.length > 0 ? baseMainSchemes : rawMainSchemes.filter((c) => /b$/i.test(c.code) || rawMainSchemes.length === 1);
+    const mainSchemes =
+      baseMainSchemes.length > 0
+        ? baseMainSchemes
+        : rawMainSchemes.filter((c) => /b$/i.test(c.code) || rawMainSchemes.length === 1);
 
-    if (stages.length === 0 || mainSchemes.length === 0) continue;
+    if (stages.length === 0) continue;
+
+    // Detect simultaneous multi-villain scenarios (distinct villain real_names in same set!)
+    const distinctNames = new Set(stages.map((s) => (s.real_name || s.name).toLowerCase()));
+    const isMultiVillain = distinctNames.size >= 2;
 
     const encounterCount = setCards
-      .filter((c) => c.type_code !== "villain" && c.type_code !== "main_scheme")
+      .filter(
+        (c) =>
+          c.type_code !== "villain" &&
+          c.type_code !== "leader" &&
+          c.type_code !== "main_scheme"
+      )
       .reduce((acc, c) => acc + (c.quantity || 1), 0);
 
     villains.push({
       setCode,
-      name: stages[0].card_set_name || stages[0].name,
+      name: isLeader
+        ? `${stages[0].card_set_name || stages[0].name} [Civil War]`
+        : stages[0].card_set_name || stages[0].name,
       packName: stages[0].pack_name,
       stages,
       mainSchemes,
       encounterCount,
       previewImage: stages[0].imagesrc,
+      isLeader,
+      isMultiVillain,
     });
   }
 
@@ -192,7 +220,7 @@ export function buildCatalogIndex(cards: CardData[]): CardCatalogIndex {
   // Sort heroes: Core set first, then by code
   const heroes = Array.from(heroMap.values()).sort((a, b) => a.code.localeCompare(b.code));
 
-  return { byCode, heroes, villains, modulars };
+  return { byCode, heroes, villains, modulars, evidenceCards };
 }
 
 /**
@@ -335,7 +363,81 @@ export const ASPECT_LABELS: Record<PlayerAspect, { name: string; color: string; 
     bg: "bg-emerald-500/15",
     border: "border-emerald-400/50",
   },
+  pool: {
+    name: "'Pool (Deadpool)",
+    color: "text-pink-300",
+    bg: "bg-pink-500/15",
+    border: "border-pink-400/50",
+  },
 };
+
+export const STANDARD_SET_OPTIONS: { code: "standard" | "standard_ii" | "standard_iii" | "standard_pvp"; label: string }[] = [
+  { code: "standard", label: "Estàndard I (Core Set)" },
+  { code: "standard_ii", label: "Estàndard II (The Hood — difícil)" },
+  { code: "standard_iii", label: "Estàndard III (Age of Apocalypse — Perseguit)" },
+  { code: "standard_pvp", label: "Estàndard PvP (Civil War)" },
+];
+
+export const EXPERT_SET_OPTIONS: { code: "none" | "expert" | "expert_ii"; label: string }[] = [
+  { code: "none", label: "Sense set Expert" },
+  { code: "expert", label: "Expert I (Core Set)" },
+  { code: "expert_ii", label: "Expert II (The Hood — molt difícil)" },
+];
+
+export interface HeroDeckbuildingRule {
+  kind: "standard" | "spider_woman" | "adam_warlock" | "gamora" | "cyclops" | "cable";
+  badge: string;
+  description: string;
+}
+
+export function getHeroDeckbuildingRule(hero?: CardData): HeroDeckbuildingRule {
+  const sc = (hero?.card_set_code ?? "").toLowerCase();
+  if (sc.includes("spider_woman")) {
+    return {
+      kind: "spider_woman",
+      badge: "Doble Aspecte",
+      description:
+        "Spider-Woman pot incloure cartes de 2 aspectes alhora (en quantitats iguals de cada aspecte).",
+    };
+  }
+  if (sc.includes("adam_warlock")) {
+    return {
+      kind: "adam_warlock",
+      badge: "4 Aspectes (1 còpia)",
+      description:
+        "Adam Warlock pot incloure cartes dels 4 aspectes (Justícia, Agressivitat, Lideratge, Protecció), màx. 1 còpia de cadascuna.",
+    };
+  }
+  if (sc.includes("gamora")) {
+    return {
+      kind: "gamora",
+      badge: "+6 Esdeveniments Atac/Intervenció",
+      description:
+        "Gamora pot incloure fins a 6 esdeveniments d'Atac o Intervenció de qualsevol altre aspecte.",
+    };
+  }
+  if (sc.includes("cyclops")) {
+    return {
+      kind: "cyclops",
+      badge: "Aliats X-Men (tots els aspectes)",
+      description:
+        "Cíclope pot incloure aliats amb el tret X-Men de qualsevol aspecte.",
+    };
+  }
+  if (sc.includes("cable")) {
+    return {
+      kind: "cable",
+      badge: "Plans Secundaris (tots els aspectes)",
+      description:
+        "Cable pot incloure Plans Secundaris de Jugador de qualsevol aspecte.",
+    };
+  }
+  return {
+    kind: "standard",
+    badge: "Estàndard",
+    description: "1 aspecte + cartes Bàsiques (40–50 cartes).",
+  };
+}
 
 export interface CardResourceCount {
   energy: number;

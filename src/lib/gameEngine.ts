@@ -1,6 +1,8 @@
 import type {
+  CampaignState,
   CardData,
   CardInstance,
+  ExtraVillainUnit,
   GameLogEntry,
   GameState,
   LobbyPlayer,
@@ -9,6 +11,7 @@ import type {
   PlayerState,
   ResourcePool,
   ScenarioConfig,
+  SpecialHeroDeck,
   StatusTokens,
   VillainState,
 } from "@/types/marvel";
@@ -234,6 +237,8 @@ export function createInitialGameState(
     scenario: {
       villainSetCode: "rhino",
       difficulty: "standard",
+      standardSetCode: "standard",
+      expertSetCode: "none",
       modularSetCode: "bomb_scare",
     },
     lobbyPlayers: [
@@ -306,6 +311,17 @@ export type GameAction =
   | { type: "SHUFFLE_DECK"; playerId: string }
   | { type: "MULLIGAN_CARD"; playerId: string; cardUid: string }
   | { type: "FLIP_IDENTITY"; playerId: string; force?: boolean }
+  | { type: "SET_IDENTITY_FORM"; playerId: string; formIndex: number; force?: boolean }
+  | { type: "FLIP_PLAY_CARD"; playerId: string; cardUid: string }
+  | { type: "CAST_SPECIAL_DECK_CARD"; playerId: string }
+  | { type: "SELECT_SPECIAL_CARD"; playerId: string; cardUid: string }
+  | { type: "ADJUST_PURSUED"; delta: number }
+  | { type: "ADJUST_EXTRA_VILLAIN_HP"; villainId: string; delta: number }
+  | { type: "TOGGLE_EXTRA_VILLAIN_STATUS"; villainId: string; status: keyof StatusTokens }
+  | { type: "SET_ACTIVE_EXTRA_VILLAIN"; villainId: string }
+  | { type: "UPDATE_CAMPAIGN"; patch: Partial<CampaignState> }
+  | { type: "TOGGLE_EPIC_AREAS" }
+  | { type: "SET_PLAYER_AREA"; playerId: string; areaLabel: string }
   | { type: "TOGGLE_EXHAUST_IDENTITY"; playerId: string }
   | { type: "ADJUST_PLAYER_HP"; playerId: string; delta: number }
   | { type: "TOGGLE_PLAYER_STATUS"; playerId: string; status: keyof StatusTokens }
@@ -1386,13 +1402,45 @@ export function applyGameAction(
 
       const numPlayers = state.lobbyPlayers.length;
 
+      // D2. Multi-Villain simultaneous scenarios vs standard single-villain stages
       let stageCards = villainOpt.stages;
-      if (stageCards.length >= 3) {
+      let extraVillains: ExtraVillainUnit[] | undefined = undefined;
+
+      if (villainOpt.isMultiVillain) {
+        const byVillainName = new Map<string, CardData[]>();
+        for (const sc of villainOpt.stages) {
+          const key = (sc.real_name || sc.name).toLowerCase();
+          const arr = byVillainName.get(key) ?? [];
+          arr.push(sc);
+          byVillainName.set(key, arr);
+        }
+        const chosenPerVillain: CardData[] = [];
+        for (const group of byVillainName.values()) {
+          const picked =
+            state.scenario.difficulty === "expert" && group.length >= 2
+              ? group[1]
+              : group[0];
+          chosenPerVillain.push(picked);
+        }
+        stageCards = chosenPerVillain;
+        extraVillains = chosenPerVillain.map((vc, idx) => {
+          const vHp = (vc.health ?? 10) * (vc.health_per_hero !== false ? numPlayers : 1);
+          return {
+            id: uid("ev"),
+            code: vc.code,
+            hp: vHp,
+            maxHp: vHp,
+            status: emptyStatus(),
+            active: idx === 0,
+          };
+        });
+      } else if (stageCards.length >= 3) {
         stageCards =
           state.scenario.difficulty === "expert"
             ? stageCards.slice(1, 3)
             : stageCards.slice(0, 2);
       }
+
       const villainStages = stageCards.map((c) => c.code);
       const firstVillain = stageCards[0];
       const villainMaxHp =
@@ -1419,13 +1467,33 @@ export function applyGameAction(
         (c) =>
           c.card_set_code === villainOpt.setCode &&
           c.type_code !== "villain" &&
+          c.type_code !== "leader" &&
           c.type_code !== "main_scheme" &&
           !/[ab]$/i.test(c.code)
       );
-      addSetCards((c) => c.card_set_code === "standard" && c.pack_code === "core");
-      if (state.scenario.difficulty === "expert") {
-        addSetCards((c) => c.card_set_code === "expert" && c.pack_code === "core");
+
+      // D1. Standard I / II / III / PvP + Expert I / II selection!
+      const stdCode = state.scenario.standardSetCode ?? "standard";
+      const expCode =
+        state.scenario.expertSetCode && state.scenario.expertSetCode !== "none"
+          ? state.scenario.expertSetCode
+          : state.scenario.difficulty === "expert"
+          ? "expert"
+          : "none";
+
+      addSetCards((c) =>
+        stdCode === "standard"
+          ? c.card_set_code === "standard" && c.pack_code === "core"
+          : c.card_set_code === stdCode
+      );
+      if (expCode !== "none") {
+        addSetCards((c) =>
+          expCode === "expert"
+            ? c.card_set_code === "expert" && c.pack_code === "core"
+            : c.card_set_code === expCode
+        );
       }
+
       const modOpt = catalog.modulars.find((m) => m.setCode === state.scenario.modularSetCode);
       if (modOpt) {
         addSetCards((c) => c.card_set_code === modOpt.setCode && !/[ab]$/i.test(c.code));
@@ -1483,6 +1551,64 @@ export function applyGameAction(
         const hand = shuffledDeck.slice(0, openingHandSize);
         const deck = shuffledDeck.slice(openingHandSize);
 
+        // C2. Detect multi-form hero identities (Ant-Man, Wasp, Angel, Ironheart v1/v2/v3)
+        let identityForms: string[] | undefined = undefined;
+        if (heroCard?.card_set_code) {
+          const allForms = allCards
+            .filter(
+              (c) =>
+                c.card_set_code === heroCard.card_set_code &&
+                (c.type_code === "hero" || c.type_code === "alter_ego")
+            )
+            .sort((a, b) => a.code.localeCompare(b.code));
+          if (allForms.length > 2) {
+            // Put initial Alter-Ego first!
+            const startAe = allForms.find((f) => f.code === alterEgoCode) ?? allForms[0];
+            identityForms = [
+              startAe.code,
+              ...allForms.filter((f) => f.code !== startAe.code).map((f) => f.code),
+            ];
+          }
+        }
+
+        // C3. Detect hero_special secondary decks (Doctor Strange Invocation, Storm Weather)
+        let specialDeck: SpecialHeroDeck | null = null;
+        if (heroCard?.card_set_code) {
+          const specialCards = allCards
+            .filter(
+              (c) =>
+                c.card_set_type_name_code === "hero_special" &&
+                c.card_set_code &&
+                c.card_set_code.startsWith(`${heroCard.card_set_code}_`)
+            )
+            .sort((a, b) => a.code.localeCompare(b.code));
+          if (specialCards.length > 0) {
+            const setName = specialCards[0].card_set_name || "Maço Especial";
+            const isWeather = (specialCards[0].card_set_code ?? "").includes("weather");
+            const instances = specialCards.map((sc) =>
+              makeCardInstance(sc.code, { ownerId: lp.id })
+            );
+            if (isWeather) {
+              specialDeck = {
+                title: setName,
+                mode: "weather",
+                activeCard: instances[0],
+                cards: instances.slice(1),
+                discard: [],
+              };
+            } else {
+              const shuf = shuffle(instances);
+              specialDeck = {
+                title: setName,
+                mode: "deck",
+                activeCard: shuf[0],
+                cards: shuf.slice(1),
+                discard: [],
+              };
+            }
+          }
+        }
+
         return {
           id: lp.id,
           name: lp.name,
@@ -1491,6 +1617,9 @@ export function applyGameAction(
           heroCode,
           alterEgoCode,
           isAlterEgo: true,
+          identityForms,
+          currentFormIndex: 0,
+          specialDeck,
           flippedThisRound: false,
           identityExhausted: false,
           hp: maxHp,
@@ -1512,7 +1641,11 @@ export function applyGameAction(
       const villain: VillainState = {
         setCode: villainOpt.setCode,
         setName: villainOpt.name,
+        isLeaderScenario: Boolean(villainOpt.isLeader),
         difficulty: state.scenario.difficulty,
+        standardSetCode: stdCode,
+        expertSetCode: expCode,
+        pursuedCounters: stdCode === "standard_iii" ? 0 : undefined,
         modularCode: modOpt?.setCode ?? "",
         modularName: modOpt?.name ?? "Cap",
         villainStages,
@@ -1520,6 +1653,7 @@ export function applyGameAction(
         hp: villainMaxHp,
         maxHp: villainMaxHp,
         status: emptyStatus(),
+        extraVillains,
         attachments: [],
         boostCards: [],
         mainSchemeStages,
@@ -1543,6 +1677,8 @@ export function applyGameAction(
         round: 1,
         phase: "player",
         firstPlayerIndex: 0,
+        playerSideSchemePlayedThisRound: false,
+        epicAreasEnabled: false,
         players,
         villain,
         log: pushLog(
@@ -1825,6 +1961,23 @@ export function applyGameAction(
             updatedAt: now,
           };
         }
+
+        // D3. Player Side Scheme limit: max 1 per round across the whole group!
+        if (
+          targetInfo.type_code === "player_side_scheme" &&
+          state.playerSideSchemePlayedThisRound
+        ) {
+          return {
+            ...state,
+            log: pushLog(
+              state.log,
+              player.name,
+              "⚠️ Límit de Plans Secundaris de Jugador: ja s'ha jugat 1 aquesta ronda!",
+              "system"
+            ),
+            updatedAt: now,
+          };
+        }
       }
 
       const uniquePayUids = Array.from(new Set(action.paymentCardUids)).filter(
@@ -1954,6 +2107,8 @@ export function applyGameAction(
         ...state,
         players,
         villain: nextVillain,
+        playerSideSchemePlayedThisRound:
+          isPlayerSideScheme || state.playerSideSchemePlayedThisRound,
         log: pushLog(
           state.log,
           player.name,
@@ -3819,6 +3974,7 @@ export function applyGameAction(
         round: nextRound,
         phase: "player",
         firstPlayerIndex: nextFirst,
+        playerSideSchemePlayedThisRound: false,
         players,
         log: pushLog(
           state.log,
@@ -3840,6 +3996,318 @@ export function applyGameAction(
           state.log,
           "Tauler",
           `Fitxa de Primer Jugador passada a ${state.players[nextFirst]?.name}.`
+        ),
+        updatedAt: now,
+      };
+    }
+
+    case "SET_IDENTITY_FORM": {
+      const target = state.players.find((p) => p.id === action.playerId);
+      if (!target || !target.identityForms || target.identityForms.length === 0) return state;
+      const idx = Math.max(0, Math.min(target.identityForms.length - 1, action.formIndex));
+      const newCode = target.identityForms[idx];
+      const newCard = catalog.byCode.get(newCode);
+      if (!newCard) return state;
+
+      if (target.flippedThisRound && !action.force) {
+        return {
+          ...state,
+          log: pushLog(
+            state.log,
+            target.name,
+            "⚠️ Ja has canviat de forma aquesta ronda (Shift+clic per forçar si una carta ho permet).",
+            "system"
+          ),
+          updatedAt: now,
+        };
+      }
+
+      const isAe = newCard.type_code === "alter_ego";
+      const nextMaxHp = Math.max(target.maxHp, newCard.health ?? target.maxHp);
+      const hpBoost = Math.max(0, nextMaxHp - target.maxHp);
+
+      const players = state.players.map((p) =>
+        p.id === target.id
+          ? {
+              ...p,
+              currentFormIndex: idx,
+              isAlterEgo: isAe,
+              heroCode: isAe ? p.heroCode : newCode,
+              alterEgoCode: isAe ? newCode : p.alterEgoCode,
+              maxHp: nextMaxHp,
+              hp: p.hp + hpBoost,
+              flippedThisRound: true,
+            }
+          : p
+      );
+      return {
+        ...state,
+        players,
+        log: pushLog(
+          state.log,
+          target.name,
+          `canvia de forma a "${newCard.name}" (${isAe ? "Alter-Ego" : "Heroi"}${
+            newCard.code.endsWith("c") ? " — Forma 3" : ""
+          }).`
+        ),
+        updatedAt: now,
+      };
+    }
+
+    case "FLIP_PLAY_CARD": {
+      const player = state.players.find((p) => p.id === action.playerId);
+      const card = player?.playArea.find((c) => c.uid === action.cardUid);
+      if (!player || !card) return state;
+      const curInfo = catalog.byCode.get(card.code);
+      if (!curInfo) return state;
+
+      // Find linked counterpart (either linked_to_code or reverse-linked!)
+      let nextCode = curInfo.linked_to_code || null;
+      if (!nextCode) {
+        const rev = allCards.find((c) => c.linked_to_code === card.code);
+        if (rev) nextCode = rev.code;
+      }
+      if (!nextCode) return state;
+      const nextInfo = catalog.byCode.get(nextCode);
+
+      const players = state.players.map((p) =>
+        p.id === player.id
+          ? {
+              ...p,
+              playArea: p.playArea.map((c) =>
+                c.uid === card.uid ? { ...c, code: nextCode! } : c
+              ),
+            }
+          : p
+      );
+      return {
+        ...state,
+        players,
+        log: pushLog(
+          state.log,
+          player.name,
+          `gira "${curInfo.name}" → "${nextInfo?.name ?? nextCode}".`
+        ),
+        updatedAt: now,
+      };
+    }
+
+    case "CAST_SPECIAL_DECK_CARD": {
+      const player = state.players.find((p) => p.id === action.playerId);
+      const sd = player?.specialDeck;
+      if (!player || !sd || !sd.activeCard) return state;
+      const castInfo = catalog.byCode.get(sd.activeCard.code);
+      let nextDeck = [...sd.cards];
+      let nextDiscard = [sd.activeCard, ...sd.discard];
+      if (nextDeck.length === 0 && nextDiscard.length > 0) {
+        nextDeck = shuffle(nextDiscard);
+        nextDiscard = [];
+      }
+      const nextActive = nextDeck.shift() ?? null;
+      const players = state.players.map((p) =>
+        p.id === player.id
+          ? {
+              ...p,
+              specialDeck: {
+                ...sd,
+                activeCard: nextActive,
+                cards: nextDeck,
+                discard: nextDiscard,
+              },
+            }
+          : p
+      );
+      return {
+        ...state,
+        players,
+        log: pushLog(
+          state.log,
+          player.name,
+          `llança "${castInfo?.name ?? sd.activeCard.code}" del ${sd.title}!`
+        ),
+        updatedAt: now,
+      };
+    }
+
+    case "SELECT_SPECIAL_CARD": {
+      const player = state.players.find((p) => p.id === action.playerId);
+      const sd = player?.specialDeck;
+      if (!player || !sd) return state;
+      const picked = sd.cards.find((c) => c.uid === action.cardUid);
+      if (!picked) return state;
+      const pickedInfo = catalog.byCode.get(picked.code);
+      const remaining = sd.cards.filter((c) => c.uid !== picked.uid);
+      if (sd.activeCard) remaining.push(sd.activeCard);
+
+      const players = state.players.map((p) =>
+        p.id === player.id
+          ? {
+              ...p,
+              specialDeck: {
+                ...sd,
+                activeCard: picked,
+                cards: remaining,
+              },
+            }
+          : p
+      );
+      return {
+        ...state,
+        players,
+        log: pushLog(
+          state.log,
+          player.name,
+          `canvia el clima/carta activa del ${sd.title} a "${pickedInfo?.name ?? picked.code}".`
+        ),
+        updatedAt: now,
+      };
+    }
+
+    case "ADJUST_PURSUED": {
+      if (!state.villain) return state;
+      const cur = state.villain.pursuedCounters ?? 0;
+      const nextVal = Math.max(0, cur + action.delta);
+      return {
+        ...state,
+        villain: { ...state.villain, pursuedCounters: nextVal },
+        log: pushLog(
+          state.log,
+          "Estàndard III (Perseguit)",
+          `${action.delta > 0 ? `+${action.delta}` : action.delta} comptador(s) de Perseguit (total: ${nextVal}${
+            nextVal >= 4 ? " — ⚠️ Llest per desencadenar l'Arxienemic!" : ""
+          }).`
+        ),
+        updatedAt: now,
+      };
+    }
+
+    case "ADJUST_EXTRA_VILLAIN_HP": {
+      if (!state.villain?.extraVillains) return state;
+      const nextExtras = state.villain.extraVillains.map((ev) =>
+        ev.id === action.villainId
+          ? { ...ev, hp: Math.max(0, ev.hp + action.delta) }
+          : ev
+      );
+      const targetEv = nextExtras.find((ev) => ev.id === action.villainId);
+      const targetName = targetEv ? catalog.byCode.get(targetEv.code)?.name ?? "Vilà" : "Vilà";
+      const allDefeated = nextExtras.every((ev) => ev.hp <= 0);
+      const activeEv = nextExtras.find((ev) => ev.active) ?? nextExtras[0];
+
+      return {
+        ...state,
+        outcome: allDefeated ? "victory" : state.outcome,
+        outcomeReason: allDefeated
+          ? `Heu derrotat tots els vilans de ${state.villain.setName}!`
+          : state.outcomeReason,
+        villain: {
+          ...state.villain,
+          hp: activeEv ? activeEv.hp : state.villain.hp,
+          maxHp: activeEv ? activeEv.maxHp : state.villain.maxHp,
+          extraVillains: nextExtras,
+        },
+        log: pushLog(
+          state.log,
+          targetName,
+          `${action.delta > 0 ? `+${action.delta}` : action.delta} PV (${targetEv?.hp ?? 0}/${
+            targetEv?.maxHp ?? 0
+          } PV).${allDefeated ? " 🏆 Tots els vilans derrotats!" : ""}`,
+          allDefeated ? "phase" : "action"
+        ),
+        updatedAt: now,
+      };
+    }
+
+    case "TOGGLE_EXTRA_VILLAIN_STATUS": {
+      if (!state.villain?.extraVillains) return state;
+      const targetEv = state.villain.extraVillains.find((ev) => ev.id === action.villainId);
+      if (!targetEv) return state;
+      const info = catalog.byCode.get(targetEv.code);
+      const res = toggleStatusSmart(targetEv.status, action.status, {
+        isStalwart: hasStalwartKeyword(info),
+        isSteady: hasSteadyKeyword(info),
+      });
+      if (res.blockedByStalwart) return state;
+      return {
+        ...state,
+        villain: {
+          ...state.villain,
+          extraVillains: state.villain.extraVillains.map((ev) =>
+            ev.id === action.villainId ? { ...ev, status: res.next } : ev
+          ),
+        },
+        updatedAt: now,
+      };
+    }
+
+    case "SET_ACTIVE_EXTRA_VILLAIN": {
+      if (!state.villain?.extraVillains) return state;
+      const idx = state.villain.extraVillains.findIndex((ev) => ev.id === action.villainId);
+      if (idx < 0) return state;
+      const nextExtras = state.villain.extraVillains.map((ev, i) => ({
+        ...ev,
+        active: i === idx,
+      }));
+      const chosen = nextExtras[idx];
+      const cName = catalog.byCode.get(chosen.code)?.name ?? "Vilà";
+      return {
+        ...state,
+        villain: {
+          ...state.villain,
+          currentStageIndex: idx,
+          hp: chosen.hp,
+          maxHp: chosen.maxHp,
+          status: chosen.status,
+          extraVillains: nextExtras,
+        },
+        log: pushLog(state.log, "Multi-Vilà", `Vilà actiu canviat a "${cName}".`, "phase"),
+        updatedAt: now,
+      };
+    }
+
+    case "UPDATE_CAMPAIGN": {
+      const current: CampaignState = state.campaign ?? {
+        enabled: true,
+        campaignName: "Campanya personalitzada",
+        scenarioNumber: 1,
+        creditsOrReputation: 0,
+        notes: "",
+        selectedEvidenceCodes: [],
+      };
+      return {
+        ...state,
+        campaign: { ...current, ...action.patch },
+        updatedAt: now,
+      };
+    }
+
+    case "TOGGLE_EPIC_AREAS": {
+      const nextEnabled = !state.epicAreasEnabled;
+      const areaLetters = ["Àrea A", "Àrea B", "Àrea C", "Àrea D"];
+      const players = state.players.map((p, idx) => ({
+        ...p,
+        areaLabel: nextEnabled ? areaLetters[idx % areaLetters.length] : undefined,
+      }));
+      return {
+        ...state,
+        epicAreasEnabled: nextEnabled,
+        players,
+        log: pushLog(
+          state.log,
+          "Mode Èpic",
+          nextEnabled
+            ? "Jugadors dividits en àrees separades (Àrea A / B / C / D)."
+            : "Tots els jugadors reunits de nou a la mateixa àrea.",
+          "phase"
+        ),
+        updatedAt: now,
+      };
+    }
+
+    case "SET_PLAYER_AREA": {
+      return {
+        ...state,
+        players: state.players.map((p) =>
+          p.id === action.playerId ? { ...p, areaLabel: action.areaLabel } : p
         ),
         updatedAt: now,
       };

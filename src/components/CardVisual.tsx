@@ -38,6 +38,8 @@ function factionAccent(faction?: string): string {
       return "from-sky-500/90 to-blue-800/90 border-sky-400/70";
     case "protection":
       return "from-emerald-500/90 to-green-800/90 border-emerald-400/70";
+    case "pool":
+      return "from-pink-500/90 to-fuchsia-800/90 border-pink-400/70";
     case "encounter":
       return "from-orange-600/90 to-amber-900/90 border-orange-400/70";
     case "hero":

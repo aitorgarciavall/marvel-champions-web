@@ -75,7 +75,36 @@ export interface CardInstance {
   ownerId?: string;
 }
 
-export type PlayerAspect = "justice" | "aggression" | "leadership" | "protection";
+export type PlayerAspect = "justice" | "aggression" | "leadership" | "protection" | "pool";
+
+export type StandardSetCode = "standard" | "standard_ii" | "standard_iii" | "standard_pvp";
+export type ExpertSetCode = "none" | "expert" | "expert_ii";
+
+export interface SpecialHeroDeck {
+  title: string;
+  mode: "deck" | "weather"; // Doctor Strange invocation deck vs Storm weather selector
+  cards: CardInstance[];
+  activeCard: CardInstance | null;
+  discard: CardInstance[];
+}
+
+export interface ExtraVillainUnit {
+  id: string;
+  code: string;
+  hp: number;
+  maxHp: number;
+  status: StatusTokens;
+  active: boolean;
+}
+
+export interface CampaignState {
+  enabled: boolean;
+  campaignName: string;
+  scenarioNumber: number;
+  creditsOrReputation: number;
+  notes: string;
+  selectedEvidenceCodes: string[]; // Agents of S.H.I.E.L.D. Evidence board
+}
 
 export interface PlayerDeckChoice {
   heroCode: string; // e.g. "01001a"
@@ -100,6 +129,10 @@ export interface PlayerState {
   heroCode: string;
   alterEgoCode: string;
   isAlterEgo: boolean;
+  identityForms?: string[]; // Ordered list of all forms for 3+ form heroes (Ant-Man, Wasp, Angel, Ironheart)
+  currentFormIndex?: number;
+  specialDeck?: SpecialHeroDeck | null; // Doctor Strange Invocation deck, Storm Weather deck, etc.
+  areaLabel?: string; // Epic / Kang split area label ("Àrea A", "Àrea B"...)
   flippedThisRound: boolean;
   nemesisTriggered?: boolean;
   identityExhausted: boolean;
@@ -121,7 +154,11 @@ export interface PlayerState {
 export interface VillainState {
   setCode: string;
   setName: string;
+  isLeaderScenario?: boolean; // Civil War leader
   difficulty: "standard" | "expert";
+  standardSetCode?: StandardSetCode;
+  expertSetCode?: ExpertSetCode;
+  pursuedCounters?: number; // Standard III Pursued tracker
   modularCode: string;
   modularName: string;
   villainStages: string[]; // ordered card codes e.g. ["01094", "01095"]
@@ -129,6 +166,7 @@ export interface VillainState {
   hp: number;
   maxHp: number;
   status: StatusTokens;
+  extraVillains?: ExtraVillainUnit[]; // Multi-villain scenarios (Tower Defense, Sinister Six, Four Horsemen)
   attachments: CardInstance[];
   boostCards: CardInstance[];
   mainSchemeStages: string[]; // ordered card codes
@@ -163,6 +201,8 @@ export interface LobbyPlayer {
 export interface ScenarioConfig {
   villainSetCode: string;
   difficulty: "standard" | "expert";
+  standardSetCode?: StandardSetCode;
+  expertSetCode?: ExpertSetCode;
   modularSetCode: string;
 }
 
@@ -206,6 +246,9 @@ export interface GameState {
   round: number;
   phase: "player" | "villain";
   firstPlayerIndex: number;
+  playerSideSchemePlayedThisRound?: boolean;
+  epicAreasEnabled?: boolean;
+  campaign?: CampaignState;
   scenario: ScenarioConfig;
   lobbyPlayers: LobbyPlayer[];
   players: PlayerState[];

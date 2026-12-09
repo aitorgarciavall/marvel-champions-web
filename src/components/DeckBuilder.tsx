@@ -18,6 +18,7 @@ import {
   ASPECT_LABELS,
   buildAutoDeckSlots,
   getCardResources,
+  getHeroDeckbuildingRule,
   type CardCatalogIndex,
 } from "@/lib/cards";
 import {
@@ -56,6 +57,7 @@ export function DeckBuilder({
   const [deckName, setDeckName] = useState("El meu maço de Spider-Man");
   const [heroCode, setHeroCode] = useState("01001a");
   const [aspect, setAspect] = useState<PlayerAspect>("justice");
+  const [secondAspect, setSecondAspect] = useState<PlayerAspect>("aggression");
   const [extraSlots, setExtraSlots] = useState<Record<string, number>>({});
   const [query, setQuery] = useState("");
   const [factionFilter, setFactionFilter] = useState<"all" | "aspect" | "basic">("all");
@@ -68,6 +70,7 @@ export function DeckBuilder({
   }, []);
 
   const selectedHero = catalog.byCode.get(heroCode) ?? catalog.byCode.get("01001a");
+  const heroRule = useMemo(() => getHeroDeckbuildingRule(selectedHero), [selectedHero]);
 
   // Locked Hero signature cards (automatically included!)
   const signatureSlots = useMemo(() => {
@@ -107,17 +110,42 @@ export function DeckBuilder({
 
   const isLegalCount = totalCount >= 40 && totalCount <= 50;
 
-  // Legal pool of Aspect + Basic cards (deduplicated by real_name so reprints don't clutter!)
+  // Legal pool of Aspect + Basic cards (respecting C4 Special Hero Deckbuilding Rules!)
   const legalPool = useMemo(() => {
     const q = query.trim().toLowerCase();
     const seenNames = new Set<string>();
     const list: CardData[] = [];
+    const fourCoreAspects = new Set(["justice", "aggression", "leadership", "protection"]);
 
     for (const c of cards) {
       if (!PLAYABLE_TYPES.has(c.type_code)) continue;
       if (c.card_set_code) continue; // exclude hero-specific & encounter cards
-      if (c.faction_code !== aspect && c.faction_code !== "basic") continue;
-      if (factionFilter === "aspect" && c.faction_code !== aspect) continue;
+
+      let isLegalFaction = c.faction_code === aspect || c.faction_code === "basic";
+      if (!isLegalFaction) {
+        if (heroRule.kind === "spider_woman" && c.faction_code === secondAspect) {
+          isLegalFaction = true;
+        } else if (heroRule.kind === "adam_warlock" && fourCoreAspects.has(c.faction_code)) {
+          isLegalFaction = true;
+        } else if (
+          heroRule.kind === "gamora" &&
+          c.type_code === "event" &&
+          /\b(Attack|Thwart|Ataque|Intervenci[oó]n)\b/i.test(`${c.real_traits ?? ""} ${c.traits ?? ""}`)
+        ) {
+          isLegalFaction = true;
+        } else if (
+          heroRule.kind === "cyclops" &&
+          c.type_code === "ally" &&
+          /\bX-Men\b/i.test(`${c.real_traits ?? ""} ${c.traits ?? ""}`)
+        ) {
+          isLegalFaction = true;
+        } else if (heroRule.kind === "cable" && c.type_code === "player_side_scheme") {
+          isLegalFaction = true;
+        }
+      }
+
+      if (!isLegalFaction) continue;
+      if (factionFilter === "aspect" && c.faction_code === "basic") continue;
       if (factionFilter === "basic" && c.faction_code !== "basic") continue;
       if (typeFilter !== "all" && c.type_code !== typeFilter) continue;
 
@@ -133,7 +161,7 @@ export function DeckBuilder({
     }
 
     return list.sort((a, b) => (a.cost ?? 9) - (b.cost ?? 9) || a.name.localeCompare(b.name));
-  }, [cards, aspect, factionFilter, typeFilter, query]);
+  }, [cards, aspect, secondAspect, heroRule, factionFilter, typeFilter, query]);
 
   // Resource & Cost curve summary
   const deckStats = useMemo(() => {
@@ -157,7 +185,11 @@ export function DeckBuilder({
   }, [fullSlots, catalog]);
 
   const adjustExtraCard = (card: CardData, delta: number) => {
-    const maxCopy = card.deck_limit ?? (card.is_unique ? 1 : 3);
+    const baseMax = card.deck_limit ?? (card.is_unique ? 1 : 3);
+    const maxCopy =
+      heroRule.kind === "adam_warlock" && card.faction_code !== "basic"
+        ? 1
+        : baseMax;
     setExtraSlots((prev) => {
       const current = prev[card.code] ?? 0;
       const nextVal = Math.max(0, Math.min(maxCopy, current + delta));
@@ -314,6 +346,27 @@ export function DeckBuilder({
                     ))}
                   </select>
                 </div>
+                {heroRule.kind !== "standard" && (
+                  <div className="rounded-lg bg-indigo-950/60 border border-indigo-400/40 px-2.5 py-1.5 text-[11px] text-indigo-200 space-y-1.5">
+                    <div>
+                      <strong className="text-amber-300">✦ Regla especial ({heroRule.badge}):</strong>{" "}
+                      {heroRule.description}
+                    </div>
+                    {heroRule.kind === "spider_woman" && (
+                      <select
+                        value={secondAspect}
+                        onChange={(e) => setSecondAspect(e.target.value as PlayerAspect)}
+                        className="w-full px-2 py-1 rounded bg-slate-950 border border-indigo-400/50 text-xs text-white"
+                      >
+                        {(Object.keys(ASPECT_LABELS) as PlayerAspect[]).map((a) => (
+                          <option key={a} value={a}>
+                            2n Aspecte: {ASPECT_LABELS[a].name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 

@@ -56,18 +56,18 @@ Llistat viu de funcionalitats, regles del joc i millores. Revisa les propostes d
 
 ---
 
-## Onada 2 i 3 — Propostes pendents d'Expansions *(per revisar i aprovar!)*
+## Onada 2 i 3 — Expansions, Herois Especials i Modes Avançats (Blocs C + D) ✅ COMPLETADA
 
 ### C. Mecàniques especials d'Herois i Aspectes d'expansions
-- [ ] **C1. Aspecte `'Pool` (Deadpool):** Afegir l'aspecte rosa `'Pool` al Lobby, al generador automàtic i al Constructor de Maços.
-- [ ] **C2. Herois multi-forma (3+ cares):** Suport per a identitats amb més de 2 cares/estadis: *Ant-Man* / *Wasp* / *Angel* (Diminut / Gegant / Alter-Ego), *Ironheart* (Versions 1 → 2 → 3), *Spectrum* (3 formes d'energia), *Vision* (Densa/Intangible), *Shadowcat* (Sòlida/Intangible).
-- [ ] **C3. Herois amb maços secundaris propis:** Suport per al **Maço d'Invocacions** de *Doctor Strange* (5 cartes visibles a banda), **Maço de Clima** de *Storm* (entorn actiu intercanviable) i **Interfícies** de *SP//dr*.
-- [ ] **C4. Regles especials de construcció de maço al Deckbuilder:** *Spider-Woman* (2 aspectes simultanis), *Adam Warlock* (4 aspectes), *Gamora* (fins a 6 esdeveniments d'altres aspectes), *Cyclops* (aliats X-Men de qualsevol aspecte), *Cable* (Plans Secundaris de Jugador de qualsevol aspecte).
+- [x] **C1. Aspecte `'Pool` (Deadpool):** Afegit l'aspecte rosa `'Pool` al Lobby, importació de MarvelCDB, explorador de cartes, generador automàtic i Constructor de Maços.
+- [x] **C2. Herois multi-forma (3+ cares) i millores reversibles:** Suport complet per a identitats amb 3+ formes (*Ant-Man*, *Wasp*, *Angel*, *Ironheart*) amb selector directe de forma, i botó `↻` a les millores de doble cara en joc (*Shadowcat* Sòlida/En fase, *Spectrum*, *Vision*).
+- [x] **C3. Herois amb maços secundaris propis:** Panell compacte automàtic per al **Maço d'Invocacions** de *Doctor Strange* (carta superior visible + botó *Llançar Invocació* + reciclatge) i el **Maço de Clima** de *Storm* (canvi d'entorn actiu amb 1 clic).
+- [x] **C4. Regles especials de construcció de maço al Deckbuilder:** Suport integrat amb bàner informatiu per a *Spider-Woman* (2 aspectes simultanis), *Adam Warlock* (4 aspectes, màx. 1 còpia), *Gamora* (esdeveniments d'Atac/Intervenció d'altres aspectes), *Cyclops* (aliats X-Men de qualsevol aspecte) i *Cable* (Plans Secundaris de Jugador de qualsevol aspecte).
 
 ### D. Escenaris avançats, Conjunts Estàndard II/III i Campanyes
-- [ ] **D1. Selector d'Estàndard I / II / III i Expert I / II:** Permetre triar al Lobby entre *Estàndard I* (Core), *Estàndard II* (*The Hood*) o *Estàndard III* (*Age of Apocalypse*, amb comptador de *Perseguit* per desencadenar l'Arxienemic!) i *Expert I / II*.
-- [ ] **D2. Escenaris multi-vilà simultanis:** Suport visual i de vida/activació per a escenaris amb més d'un vilà actiu alhora (*Wrecking Crew*, *Tower Defense*, *Sinister Six*, *Four Horsemen*).
-- [ ] **D3. Plans Secundaris de Jugador (*NeXt Evolution*):** Límit d'1 pla secundari de jugador per ronda, zona visual diferenciada i modal de recompensa en completar-lo.
-- [ ] **D4. Mode Campanya + Quadern de Campanya:** Seguiment entre escenaris (vida/obligacions/millores de campanya, tauler de proves *Evidence* d'*Agents of S.H.I.E.L.D.*, mercat de *Galaxy's Most Wanted*, reputació de *Sinister Motives*).
-- [ ] **D5. Expansió *Civil War* (Líders i Mode PvP / Equips):** Suport per a cartes de tipus `leader` (ja disponibles a l'API) i enfrontament Registre vs Resistència.
-- [ ] **D6. Mode Èpic / Àrees separades (*Kang* / *Trickster Takeover*):** Permetre dividir jugadors en àrees d'escenari independents durant fases especials.
+- [x] **D1. Selector d'Estàndard I / II / III i Expert I / II:** Acordió discret *«Opcions avançades d'expansió»* al Lobby per triar *Estàndard I / II / III / PvP* i *Expert I / II*, amb comptador *🔍 Perseguit* automàtic a *Estàndard III* i botó ràpid d'Arxienemic en arribar a 4+.
+- [x] **D2. Escenaris multi-vilà simultanis:** Detecció automàtica (*Tower Defense*, *Sinister Six*, *Four Horsemen*...) amb franja de **Vilans Simultanis** (PV, estats i selector de vilà actiu).
+- [x] **D3. Plans Secundaris de Jugador (*NeXt Evolution*):** Validació del límit d'1 pla secundari de jugador per ronda i diferenciació visual cian (`🛡️ PLA DE JUGADOR`) a la zona de plans secundaris.
+- [x] **D4. Mode Campanya + Quadern de Campanya:** Modal sincronitzat en temps real (accessible des del Lobby i la barra del tauler) amb selector de campanya, escenari #1–5, comptador de Crèdits/Reputació, notes persistents i **Tauler de Proves (*Evidence*) d'Agents of S.H.I.E.L.D.**
+- [x] **D5. Expansió *Civil War* (Líders i Mode PvP):** Tots els **Líders** de *Civil War* inclosos al selector d'escenaris (`[Líder Civil War]`), conjunt *Estàndard PvP* i etiqueta diferenciada al tauler.
+- [x] **D6. Mode Èpic / Àrees separades (*Kang* / *Trickster Takeover*):** Botó discret **`🔀 Àrees`** en partides multijugador per assignar cada jugador a la seva àrea independent (`Àrea A / B / C / D`).

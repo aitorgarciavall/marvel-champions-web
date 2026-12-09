@@ -38,6 +38,7 @@ const FACTION_OPTIONS = [
   { value: "aggression", label: "Agressivitat" },
   { value: "leadership", label: "Lideratge" },
   { value: "protection", label: "Protecció" },
+  { value: "pool", label: "'Pool (Deadpool)" },
   { value: "basic", label: "Bàsic" },
   { value: "encounter", label: "Encontre / Vilà" },
 ];

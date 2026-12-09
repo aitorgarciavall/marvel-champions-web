@@ -16,16 +16,29 @@ import {
   Sparkles,
   HelpCircle,
   Layers,
+  BookMarked,
+  ChevronDown,
+  ChevronUp,
+  Sliders,
 } from "lucide-react";
-import type { CustomSavedDeck, GameState, PlayerAspect } from "@/types/marvel";
+import type {
+  CustomSavedDeck,
+  ExpertSetCode,
+  GameState,
+  PlayerAspect,
+  StandardSetCode,
+} from "@/types/marvel";
 import type { GameAction } from "@/lib/gameEngine";
 import {
   ASPECT_LABELS,
   CORE_STARTER_PRESETS,
+  EXPERT_SET_OPTIONS,
+  STANDARD_SET_OPTIONS,
   type CardCatalogIndex,
 } from "@/lib/cards";
 import { listCustomDecks } from "@/lib/saveGames";
 import { CardVisual } from "@/components/CardVisual";
+import { CampaignLogModal } from "@/components/CampaignLogModal";
 
 interface GameLobbyProps {
   state: GameState;
@@ -59,6 +72,8 @@ export function GameLobby({
   const [importInputs, setImportInputs] = useState<Record<string, string>>({});
   const [importLoading, setImportLoading] = useState<Record<string, boolean>>({});
   const [importErrors, setImportErrors] = useState<Record<string, string>>({});
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [campaignOpen, setCampaignOpen] = useState(false);
 
   useEffect(() => {
     setCustomDecks(listCustomDecks());
@@ -105,7 +120,13 @@ export function GameLobby({
       if (!res.ok) {
         throw new Error(data.error || "No s'ha pogut importar el maço");
       }
-      const validAspects: PlayerAspect[] = ["justice", "aggression", "leadership", "protection"];
+      const validAspects: PlayerAspect[] = [
+        "justice",
+        "aggression",
+        "leadership",
+        "protection",
+        "pool",
+      ];
       const aspect: PlayerAspect = validAspects.includes(data.aspect) ? data.aspect : "justice";
 
       onDispatch({
@@ -171,7 +192,18 @@ export function GameLobby({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            onClick={() => setCampaignOpen(true)}
+            className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer transition ${
+              state.campaign?.enabled
+                ? "bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/50 text-amber-200"
+                : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
+            }`}
+            title="Obrir el Quadern de Campanya i el Tauler de Proves"
+          >
+            <BookMarked className="w-4 h-4 text-amber-400" /> Campanya
+          </button>
           <button
             onClick={onOpenTutorial}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-emerald-300 cursor-pointer"
@@ -250,10 +282,26 @@ export function GameLobby({
             >
               {catalog.villains.map((v) => (
                 <option key={v.setCode} value={v.setCode}>
-                  {v.name} — {v.packName} ({v.encounterCount} cartes)
+                  {v.name}
+                  {v.isLeader ? " [Líder Civil War]" : v.isMultiVillain ? " [Multi-Vilà]" : ""} —{" "}
+                  {v.packName} ({v.encounterCount} cartes)
                 </option>
               ))}
             </select>
+            {(selectedVillain?.isMultiVillain || selectedVillain?.isLeader) && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {selectedVillain.isMultiVillain && (
+                  <span className="px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/50 text-[10px] font-bold text-rose-200">
+                    ⚔️ Escenari Multi-Vilà simultani
+                  </span>
+                )}
+                {selectedVillain.isLeader && (
+                  <span className="px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/50 text-[10px] font-bold text-indigo-200">
+                    🛡️ Líder de Civil War (recomanat Estàndard PvP)
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Difficulty */}
@@ -266,7 +314,15 @@ export function GameLobby({
                 <button
                   key={diff}
                   disabled={!isHost}
-                  onClick={() => onDispatch({ type: "UPDATE_SCENARIO", scenario: { difficulty: diff } })}
+                  onClick={() =>
+                    onDispatch({
+                      type: "UPDATE_SCENARIO",
+                      scenario: {
+                        difficulty: diff,
+                        expertSetCode: diff === "expert" ? state.scenario.expertSetCode && state.scenario.expertSetCode !== "none" ? state.scenario.expertSetCode : "expert" : "none",
+                      },
+                    })
+                  }
                   className={`py-2 px-3 rounded-xl border text-xs font-bold transition cursor-pointer disabled:cursor-default ${
                     state.scenario.difficulty === diff
                       ? diff === "expert"
@@ -279,6 +335,80 @@ export function GameLobby({
                 </button>
               ))}
             </div>
+          </div>
+
+          {/* Collapsible Advanced Expansion Options (Zero Soroll!) */}
+          <div className="rounded-xl border border-slate-800 bg-slate-950/50 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setAdvancedOpen((v) => !v)}
+              className="w-full px-3 py-2 flex items-center justify-between text-xs font-bold text-slate-300 hover:text-white cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                <Sliders className="w-3.5 h-3.5 text-sky-400" />
+                Opcions avançades d&apos;expansió (Estàndard I–III / Expert I–II)
+              </span>
+              {advancedOpen ? (
+                <ChevronUp className="w-4 h-4 text-slate-400" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+              )}
+            </button>
+            {advancedOpen && (
+              <div className="px-3 pb-3 pt-1 space-y-2.5 border-t border-slate-800/80">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Conjunt Estàndard
+                  </label>
+                  <select
+                    disabled={!isHost}
+                    value={state.scenario.standardSetCode ?? "standard"}
+                    onChange={(e) =>
+                      onDispatch({
+                        type: "UPDATE_SCENARIO",
+                        scenario: { standardSetCode: e.target.value as StandardSetCode },
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white disabled:opacity-60"
+                  >
+                    {STANDARD_SET_OPTIONS.map((opt) => (
+                      <option key={opt.code} value={opt.code}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Conjunt Expert
+                  </label>
+                  <select
+                    disabled={!isHost}
+                    value={
+                      state.scenario.expertSetCode ??
+                      (state.scenario.difficulty === "expert" ? "expert" : "none")
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value as ExpertSetCode;
+                      onDispatch({
+                        type: "UPDATE_SCENARIO",
+                        scenario: {
+                          expertSetCode: val,
+                          difficulty: val === "none" ? "standard" : "expert",
+                        },
+                      });
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white disabled:opacity-60"
+                  >
+                    {EXPERT_SET_OPTIONS.map((opt) => (
+                      <option key={opt.code} value={opt.code}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Modular Set */}
@@ -315,10 +445,25 @@ export function GameLobby({
 
           {selectedModular && (
             <p className="text-xs text-slate-400">
-              El maço d&apos;encontres inclourà automàticament: <strong className="text-slate-200">{selectedVillain?.name}</strong> +{" "}
-              <strong className="text-slate-200">Estàndard</strong>
-              {state.scenario.difficulty === "expert" ? " + Expert" : ""} +{" "}
-              <strong className="text-amber-300">{selectedModular.name}</strong> + obligacions dels herois.
+              El maço d&apos;encontres inclourà automàticament:{" "}
+              <strong className="text-slate-200">{selectedVillain?.name}</strong> +{" "}
+              <strong className="text-slate-200">
+                {STANDARD_SET_OPTIONS.find(
+                  (o) => o.code === (state.scenario.standardSetCode ?? "standard")
+                )?.label.split(" (")[0] ?? "Estàndard I"}
+              </strong>
+              {(state.scenario.expertSetCode ??
+                (state.scenario.difficulty === "expert" ? "expert" : "none")) !== "none"
+                ? ` + ${
+                    EXPERT_SET_OPTIONS.find(
+                      (o) =>
+                        o.code ===
+                        (state.scenario.expertSetCode ??
+                          (state.scenario.difficulty === "expert" ? "expert" : "none"))
+                    )?.label.split(" (")[0] ?? "Expert I"
+                  }`
+                : ""}{" "}
+              + <strong className="text-amber-300">{selectedModular.name}</strong> + obligacions dels herois.
             </p>
           )}
         </div>
@@ -565,6 +710,14 @@ export function GameLobby({
           </div>
         </div>
       </div>
+
+      <CampaignLogModal
+        open={campaignOpen}
+        campaign={state.campaign}
+        evidenceCards={catalog.evidenceCards}
+        onUpdate={(patch) => onDispatch({ type: "UPDATE_CAMPAIGN", patch })}
+        onClose={() => setCampaignOpen(false)}
+      />
     </div>
   );
 }

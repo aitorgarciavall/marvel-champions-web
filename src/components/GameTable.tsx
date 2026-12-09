@@ -34,6 +34,9 @@ import {
   Skull,
   Crosshair,
   Save,
+  BookMarked,
+  Split,
+  Wand2,
 } from "lucide-react";
 import type {
   CardData,
@@ -80,6 +83,7 @@ import { CardInspectorModal } from "@/components/CardInspectorModal";
 import { VillainActivationBanner } from "@/components/VillainActivationBanner";
 import { RevealedEncounterModal } from "@/components/RevealedEncounterModal";
 import { PhaseReferenceBar } from "@/components/PhaseReferenceBar";
+import { CampaignLogModal } from "@/components/CampaignLogModal";
 import {
   GuidedPracticeBar,
   type PracticeProgress,
@@ -126,6 +130,7 @@ export function GameTable({
   const [showMobileSidebar, setShowMobileSidebar] = useState(false);
   const [handCollapsed, setHandCollapsed] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
+  const [campaignOpen, setCampaignOpen] = useState(false);
   const [draggingCard, setDraggingCard] = useState<{
     from: "hand" | "playArea" | "engagedMinions";
     playerId: string;
@@ -204,6 +209,20 @@ export function GameTable({
 
   const villain = state.villain;
   const players = state.players;
+
+  // Map both forward & reverse linked_to_code for double-sided playArea upgrades (Shadowcat, Spectrum, Vision...)
+  const linkedCodeMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of catalog.byCode.values()) {
+      if (c.linked_to_code) {
+        map.set(c.code, c.linked_to_code);
+        if (!map.has(c.linked_to_code)) {
+          map.set(c.linked_to_code, c.code);
+        }
+      }
+    }
+    return map;
+  }, [catalog.byCode]);
 
   // Which player is currently focused in the bottom Hand Dock
   const controlledPlayer: PlayerState | undefined = useMemo(() => {
@@ -564,6 +583,32 @@ export function GameTable({
           </button>
 
           <button
+            onClick={() => setCampaignOpen(true)}
+            className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+              state.campaign?.enabled
+                ? "bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/50 text-amber-200"
+                : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300"
+            }`}
+            title="Obrir el Quadern de Campanya i el Tauler de Proves"
+          >
+            <BookMarked className="w-3.5 h-3.5 text-amber-400" /> Campanya
+          </button>
+
+          {players.length > 1 && (
+            <button
+              onClick={() => onDispatch({ type: "TOGGLE_EPIC_AREAS" })}
+              className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                state.epicAreasEnabled
+                  ? "bg-indigo-500/25 hover:bg-indigo-500/40 border-indigo-400/60 text-indigo-200"
+                  : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300"
+              }`}
+              title="Dividir jugadors en Àrees separades (Mode Èpic / Kang)"
+            >
+              <Split className="w-3.5 h-3.5" /> Àrees
+            </button>
+          )}
+
+          <button
             onClick={onOpenTutorial}
             className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-bold text-emerald-300 cursor-pointer"
             title="Obrir guia i tutorial"
@@ -794,7 +839,8 @@ export function GameTable({
                 <div className="space-y-2 min-w-[180px]">
                   <div>
                     <div className="text-[10px] font-bold uppercase tracking-widest text-red-400">
-                      Vilà · Fase {villainCard?.stage ?? villain.currentStageIndex + 1} /{" "}
+                      {villain.isLeaderScenario ? "Líder (Civil War)" : "Vilà"} · Fase{" "}
+                      {villainCard?.stage ?? villain.currentStageIndex + 1} /{" "}
                       {villain.villainStages.length}
                     </div>
                     <h2 className="text-xl font-black text-white leading-tight">
@@ -880,6 +926,43 @@ export function GameTable({
                     (s) => onDispatch({ type: "TOGGLE_VILLAIN_STATUS", status: s }),
                     false,
                     { isStalwart: villainKw.stalwart, isSteady: villainKw.steady }
+                  )}
+
+                  {/* Standard III Pursued Counter (only visible in Standard III!) */}
+                  {villain.pursuedCounters !== undefined && (
+                    <div className="flex items-center justify-between gap-2 bg-purple-950/50 border border-purple-500/40 rounded-lg px-2 py-1 text-[11px]">
+                      <span className="font-black text-purple-200">
+                        🔍 Perseguit: {villain.pursuedCounters}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => onDispatch({ type: "ADJUST_PURSUED", delta: -1 })}
+                          className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 flex items-center justify-center cursor-pointer"
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
+                        <button
+                          onClick={() => onDispatch({ type: "ADJUST_PURSUED", delta: 1 })}
+                          className="w-5 h-5 rounded bg-purple-600/50 hover:bg-purple-500 flex items-center justify-center cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                        {villain.pursuedCounters >= 4 && !controlledPlayer.nemesisTriggered && (
+                          <button
+                            onClick={() =>
+                              onDispatch({
+                                type: "DEPLOY_NEMESIS",
+                                playerId: controlledPlayer.id,
+                              })
+                            }
+                            className="px-1.5 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-[9px] font-black cursor-pointer"
+                            title="Desencadenar l'Arxienemic (Estàndard III)"
+                          >
+                            ⚡ Arxienemic
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   )}
                 </div>
               </div>
@@ -1106,6 +1189,96 @@ export function GameTable({
               </div>
             </div>
 
+            {/* Simultaneous Multi-Villain Strip (only for Tower Defense, Sinister Six, Four Horsemen...) */}
+            {villain.extraVillains && villain.extraVillains.length > 1 && (
+              <div className="pt-3 border-t border-red-900/35 space-y-2">
+                <div className="text-[11px] font-black uppercase tracking-wider text-rose-300 flex items-center gap-1.5">
+                  <Swords className="w-3.5 h-3.5" /> Vilans Simultanis ({villain.extraVillains.length})
+                </div>
+                <div className="flex flex-wrap gap-3">
+                  {villain.extraVillains.map((ev) => {
+                    const evCard = catalog.byCode.get(ev.code);
+                    return (
+                      <div
+                        key={ev.id}
+                        className={`flex items-start gap-2.5 p-2 rounded-xl border transition ${
+                          ev.active
+                            ? "bg-red-950/60 border-red-400/70 ring-1 ring-red-400/40"
+                            : "bg-slate-950/70 border-slate-800"
+                        }`}
+                      >
+                        <CardVisual
+                          card={evCard}
+                          size="xs"
+                          status={ev.status}
+                          onMouseEnter={() => evCard && setHoverCard(evCard)}
+                          onClick={() => evCard && setModalCard(evCard)}
+                        />
+                        <div className="space-y-1.5 min-w-[130px]">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-xs font-black text-white leading-tight truncate max-w-[100px]">
+                              {evCard?.name ?? ev.code}
+                            </span>
+                            {ev.active ? (
+                              <span className="px-1.5 py-0.5 rounded bg-red-500 text-white text-[9px] font-black">
+                                ACTIU
+                              </span>
+                            ) : (
+                              <button
+                                onClick={() =>
+                                  onDispatch({
+                                    type: "SET_ACTIVE_EXTRA_VILLAIN",
+                                    villainId: ev.id,
+                                  })
+                                }
+                                className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-red-600/60 text-[9px] font-bold text-slate-300 hover:text-white cursor-pointer"
+                              >
+                                Activar
+                              </button>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-black text-rose-300">
+                            PV: {ev.hp} / {ev.maxHp}
+                          </div>
+                          <div className="flex items-center gap-1">
+                            {[-5, -1, 1].map((d) => (
+                              <button
+                                key={d}
+                                onClick={() =>
+                                  onDispatch({
+                                    type: "ADJUST_EXTRA_VILLAIN_HP",
+                                    villainId: ev.id,
+                                    delta: d,
+                                  })
+                                }
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-black cursor-pointer ${
+                                  d < 0
+                                    ? "bg-red-600/30 hover:bg-red-600/50 text-red-200"
+                                    : "bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-200"
+                                }`}
+                              >
+                                {d > 0 ? `+${d}` : d}
+                              </button>
+                            ))}
+                          </div>
+                          {renderStatusToggles(
+                            ev.status,
+                            (s) =>
+                              onDispatch({
+                                type: "TOGGLE_EXTRA_VILLAIN_STATUS",
+                                villainId: ev.id,
+                                status: s,
+                              }),
+                            true
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Boost cards, Attachments, Side Schemes, Environments */}
             {(villain.boostCards.length > 0 ||
               villain.attachments.length > 0 ||
@@ -1174,6 +1347,7 @@ export function GameTable({
                       {villain.sideSchemes.map((ss) => {
                         const info = catalog.byCode.get(ss.code);
                         const isCrisis = hasCrisisIcon(info);
+                        const isPlayerScheme = info?.type_code === "player_side_scheme";
                         return (
                           <div key={ss.uid} className="flex flex-col items-center gap-1">
                             <CardVisual
@@ -1184,6 +1358,8 @@ export function GameTable({
                               className={
                                 isPickingThwartTarget
                                   ? "ring-4 ring-amber-400 shadow-amber-400/50 scale-[1.04]"
+                                  : isPlayerScheme
+                                  ? "ring-2 ring-cyan-400/70"
                                   : ""
                               }
                               onMouseEnter={() => info && setHoverCard(info)}
@@ -1195,6 +1371,11 @@ export function GameTable({
                                 }
                               }}
                             />
+                            {isPlayerScheme && (
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/60 text-[9px] font-black text-cyan-200">
+                                🛡️ PLA DE JUGADOR
+                              </span>
+                            )}
                             {isCrisis && (
                               <span className="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/60 text-[9px] font-black text-amber-200">
                                 ⚠️ CRISI
@@ -1332,9 +1513,16 @@ export function GameTable({
 
             {/* Render each player's board */}
             {players.map((player, idx) => {
-              const idCard = catalog.byCode.get(
-                player.isAlterEgo ? player.alterEgoCode : player.heroCode
+              const hasMultiForm = Boolean(
+                player.identityForms && player.identityForms.length > 2
               );
+              const activeIdentityCode = hasMultiForm
+                ? player.identityForms![player.currentFormIndex ?? 0] ??
+                  (player.isAlterEgo ? player.alterEgoCode : player.heroCode)
+                : player.isAlterEgo
+                ? player.alterEgoCode
+                : player.heroCode;
+              const idCard = catalog.byCode.get(activeIdentityCode);
               const otherIdCard = catalog.byCode.get(
                 player.isAlterEgo ? player.heroCode : player.alterEgoCode
               );
@@ -1366,6 +1554,26 @@ export function GameTable({
                       <span className="text-[11px] text-slate-400">
                         · Mà: {player.hand.length}/{idCard?.hand_size ?? 5}
                       </span>
+                      {state.epicAreasEnabled && (
+                        <select
+                          value={player.areaLabel ?? "Àrea A"}
+                          onChange={(e) =>
+                            onDispatch({
+                              type: "SET_PLAYER_AREA",
+                              playerId: player.id,
+                              areaLabel: e.target.value,
+                            })
+                          }
+                          className="px-2 py-0.5 rounded-lg bg-indigo-950/80 border border-indigo-400/50 text-[10px] font-black text-indigo-200 cursor-pointer"
+                          title="Àrea d'escenari (Kang / Mode Èpic)"
+                        >
+                          {["Àrea A", "Àrea B", "Àrea C", "Àrea D"].map((area) => (
+                            <option key={area} value={area}>
+                              🔀 {area}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-1.5 flex-wrap">
@@ -1457,6 +1665,43 @@ export function GameTable({
                                 <Eye className="w-3 h-3" />
                               </button>
                             </div>
+
+                            {/* Multi-form 3+ selector (Ant-Man, Wasp, Angel, Ironheart) */}
+                            {hasMultiForm && player.identityForms && (
+                              <div className="flex flex-wrap justify-center gap-1 max-w-[140px]">
+                                {player.identityForms.map((fCode, fIdx) => {
+                                  const fCard = catalog.byCode.get(fCode);
+                                  const isCur = (player.currentFormIndex ?? 0) === fIdx;
+                                  const shortLabel =
+                                    fCard?.type_code === "alter_ego"
+                                      ? "AE"
+                                      : fCard?.subname ||
+                                        fCard?.name.split(" ").slice(-1)[0] ||
+                                        `F${fIdx + 1}`;
+                                  return (
+                                    <button
+                                      key={fCode}
+                                      onClick={(e) =>
+                                        onDispatch({
+                                          type: "SET_IDENTITY_FORM",
+                                          playerId: player.id,
+                                          formIndex: fIdx,
+                                          force: e.shiftKey,
+                                        })
+                                      }
+                                      className={`px-1.5 py-0.5 rounded text-[9px] font-black border cursor-pointer transition ${
+                                        isCur
+                                          ? "bg-sky-500 text-slate-950 border-sky-300"
+                                          : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300"
+                                      }`}
+                                      title={`${fCard?.name ?? fCode} (Shift+clic per forçar)`}
+                                    >
+                                      {shortLabel}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
 
                             {/* 1-Click Basic Hero / Alter-Ego Actions */}
                             {player.isAlterEgo ? (
@@ -1672,6 +1917,74 @@ export function GameTable({
                         </div>
                       </div>
                     </div>
+
+                    {/* Special Secondary Hero Deck (Doctor Strange Invocation / Storm Weather) */}
+                    {player.specialDeck && (
+                      <div className="bg-indigo-950/35 border border-indigo-400/40 rounded-xl p-2.5 space-y-2 max-w-[200px]">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[10px] font-black uppercase tracking-wider text-indigo-200 flex items-center gap-1">
+                            <Wand2 className="w-3 h-3 text-amber-300" />
+                            {player.specialDeck.title}
+                          </span>
+                          {player.specialDeck.mode === "deck" && (
+                            <span className="text-[9px] font-bold text-slate-400">
+                              {player.specialDeck.cards.length} rest.
+                            </span>
+                          )}
+                        </div>
+                        {player.specialDeck.activeCard && (() => {
+                          const spCard = catalog.byCode.get(
+                            player.specialDeck!.activeCard!.code
+                          );
+                          return (
+                            <div className="flex flex-col items-center gap-1.5">
+                              <CardVisual
+                                card={spCard}
+                                size="xs"
+                                onMouseEnter={() => spCard && setHoverCard(spCard)}
+                                onClick={() => spCard && setModalCard(spCard)}
+                              />
+                              {editable && player.specialDeck!.mode === "deck" && (
+                                <button
+                                  onClick={() =>
+                                    onDispatch({
+                                      type: "CAST_SPECIAL_DECK_CARD",
+                                      playerId: player.id,
+                                    })
+                                  }
+                                  className="w-full px-2 py-1 rounded-lg bg-amber-500/25 hover:bg-amber-500/45 border border-amber-400/60 text-[10px] font-black text-amber-200 cursor-pointer"
+                                >
+                                  ✨ Llançar Invocació
+                                </button>
+                              )}
+                              {editable && player.specialDeck!.mode === "weather" && (
+                                <div className="flex flex-wrap justify-center gap-1">
+                                  {player.specialDeck!.cards.map((wc) => {
+                                    const wInfo = catalog.byCode.get(wc.code);
+                                    return (
+                                      <button
+                                        key={wc.uid}
+                                        onClick={() =>
+                                          onDispatch({
+                                            type: "SELECT_SPECIAL_CARD",
+                                            playerId: player.id,
+                                            cardUid: wc.uid,
+                                          })
+                                        }
+                                        className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-indigo-600/50 border border-slate-700 text-[9px] font-bold text-indigo-200 cursor-pointer"
+                                        title={`Canviar clima a ${wInfo?.name ?? wc.code}`}
+                                      >
+                                        {wInfo?.name ?? wc.code}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    )}
 
                     {/* Engaged Minions & Dealt Encounters */}
                     {(player.dealtEncounter.length > 0 || player.engagedMinions.length > 0) && (
@@ -2071,6 +2384,21 @@ export function GameTable({
                                   >
                                     <Eye className="w-3 h-3" />
                                   </button>
+                                  {editable && linkedCodeMap.has(pc.code) && (
+                                    <button
+                                      onClick={() =>
+                                        onDispatch({
+                                          type: "FLIP_PLAY_CARD",
+                                          playerId: player.id,
+                                          cardUid: pc.uid,
+                                        })
+                                      }
+                                      className="px-1.5 py-0.5 rounded bg-indigo-600/35 hover:bg-indigo-500/55 border border-indigo-400/50 text-[10px] font-black text-indigo-100 cursor-pointer"
+                                      title="Girar carta de doble cara (ex: Forma Sòlida / En fase)"
+                                    >
+                                      ↻
+                                    </button>
+                                  )}
                                   {isPermanentCard(info) ? (
                                     <span
                                       className="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/40 text-[9px] font-black text-indigo-200"
@@ -2432,6 +2760,10 @@ export function GameTable({
                         (formReq === "alter_ego" && !controlledPlayer.isAlterEgo);
                       const missingTeamUp = getMissingTeamUpCharacters(state, info, catalog);
                       const blockedByTeamUp = missingTeamUp.length > 0;
+                      const blockedByPssLimit = Boolean(
+                        info?.type_code === "player_side_scheme" &&
+                          state.playerSideSchemePlayedThisRound
+                      );
 
                       return (
                         <div
@@ -2534,7 +2866,7 @@ export function GameTable({
                             <div className="flex items-center gap-1">
                               {!isResourceCard && (
                                 <button
-                                  disabled={blockedByForm || blockedByTeamUp}
+                                  disabled={blockedByForm || blockedByTeamUp || blockedByPssLimit}
                                   onClick={() => startPlayCard(hc, info)}
                                   className="px-2 py-0.5 rounded bg-emerald-600/80 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-[10px] font-bold text-white cursor-pointer"
                                   title={
@@ -2544,6 +2876,8 @@ export function GameTable({
                                         : "Aquesta carta requereix forma d'Alter-Ego"
                                       : blockedByTeamUp
                                       ? `Carta d'Aliança: falten en joc ${missingTeamUp.join(", ")}`
+                                      : blockedByPssLimit
+                                      ? "Només es pot jugar 1 Pla Secundari de Jugador per ronda"
                                       : "Jugar carta (o arrossega-la a la Zona de Joc)"
                                   }
                                 >
@@ -2553,6 +2887,8 @@ export function GameTable({
                                       : "Alter-Ego"
                                     : blockedByTeamUp
                                     ? "Aliança"
+                                    : blockedByPssLimit
+                                    ? "1/ronda"
                                     : `Jugar${info?.cost ? ` (${info.cost})` : ""}`}
                                 </button>
                               )}
@@ -2880,6 +3216,15 @@ export function GameTable({
           modalCard?.linked_to_code ? catalog.byCode.get(modalCard.linked_to_code) : undefined
         }
         onClose={() => setModalCard(null)}
+      />
+
+      {/* CAMPAIGN LOG & EVIDENCE BOARD MODAL */}
+      <CampaignLogModal
+        open={campaignOpen}
+        campaign={state.campaign}
+        evidenceCards={catalog.evidenceCards}
+        onUpdate={(patch) => onDispatch({ type: "UPDATE_CAMPAIGN", patch })}
+        onClose={() => setCampaignOpen(false)}
       />
     </div>
   );
