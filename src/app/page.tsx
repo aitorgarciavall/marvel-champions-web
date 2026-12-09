@@ -501,38 +501,37 @@ export default function HomePage() {
   return (
     <div className="min-h-screen flex flex-col justify-between max-w-6xl mx-auto px-4 py-10">
       <div className="space-y-8">
-        {/* Hero Banner */}
+        {/* Hero Banner — Comic Book Cover Masthead */}
         <div className="text-center space-y-4 max-w-3xl mx-auto">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-red-600/15 border border-red-500/40 text-red-300 text-xs font-bold">
-            <Sparkles className="w-3.5 h-3.5" />
-            v1.0 · {cards.length.toLocaleString("ca-ES")} cartes · {catalog.heroes.length} herois ·{" "}
-            {catalog.villains.length} vilans
+          <div className="comic-caption-box inline-flex items-center gap-2 px-4 py-1 text-xs font-black uppercase tracking-wider">
+            <Sparkles className="w-3.5 h-3.5 text-red-600" />
+            EDICIÓ CÒMIC · {cards.length.toLocaleString("ca-ES")} CARTES · {catalog.heroes.length} HEROIS ·{" "}
+            {catalog.villains.length} VILANS
           </div>
-          <h1 className="text-4xl sm:text-6xl font-black tracking-tight text-white">
-            MARVEL <span className="text-red-500">CHAMPIONS</span>{" "}
-            <span className="bg-gradient-to-r from-sky-400 to-amber-300 bg-clip-text text-transparent">
-              WEB
-            </span>
+          <h1 className="comic-title-huge text-5xl sm:text-7xl font-normal tracking-wider text-white leading-none pt-1">
+            <span className="comic-masthead mr-2">MARVEL</span>
+            <span className="text-[#ffde00]">CHAMPIONS</span>{" "}
+            <span className="text-[#00d4ff]">WEB</span>
           </h1>
-          <p className="text-slate-400 text-base sm:text-lg leading-relaxed">
+          <p className="text-sky-100 text-base sm:text-lg leading-relaxed max-w-2xl mx-auto drop-shadow-[1px_1px_0_#000]">
             Tauler virtual cooperatiu i multijugador en temps real (1–4 jugadors). Tria qualsevol
-            heroi, importa maços directament des de <strong className="text-slate-200">MarvelCDB</strong> i
-            enfronta&apos;t a tots els vilans i conjunts modulars des del navegador.
+            heroi, importa maços directament des de <strong className="text-[#ffde00]">MarvelCDB</strong> i
+            enfronta&apos;t a tots els vilans i conjunts modulars des del navegador!
           </p>
 
           {/* Tutorial & Guided Practice Quick Banner */}
           <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
             <button
               onClick={() => setTutorialOpen(true)}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-emerald-500/45 text-emerald-300 text-sm font-bold shadow cursor-pointer transition"
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#ffde00] hover:bg-[#ffe838] text-black text-sm font-black cursor-pointer"
             >
-              <GraduationCap className="w-4 h-4" /> Com funciona? (Tutorial ràpid)
+              <GraduationCap className="w-4 h-4" /> Com funciona? (Tutorial)
             </button>
             <button
               onClick={startGuidedPractice}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-sm font-black shadow-lg shadow-emerald-600/20 cursor-pointer transition"
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#16c963] hover:bg-[#22df74] text-black text-sm font-black cursor-pointer"
             >
-              <Play className="w-4 h-4 fill-current" /> Partida de Pràctica Guiada (Spider-Man vs Rhino)
+              <Play className="w-4 h-4 fill-current" /> Pràctica Guiada (Spider-Man vs Rhino)
             </button>
             <button
               onClick={() => {
@@ -540,7 +539,7 @@ export default function HomePage() {
                 setPreviousView("home");
                 setView("deckbuilder");
               }}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-400/50 text-indigo-200 text-sm font-bold cursor-pointer transition"
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#7c3aed] hover:bg-[#8b5cf6] text-white text-sm font-black cursor-pointer"
             >
               <Layers className="w-4 h-4" /> Constructor de Maços
             </button>
@@ -549,47 +548,47 @@ export default function HomePage() {
 
         {/* Player Name Input */}
         <div className="max-w-md mx-auto">
-          <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5 text-center">
-            El teu nom de jugador
+          <label className="block text-xs font-black uppercase tracking-widest text-[#ffde00] mb-1.5 text-center drop-shadow-[1px_1px_0_#000]">
+            El teu nom de superheroi
           </label>
           <input
             type="text"
             value={playerName}
             onChange={(e) => setPlayerName(e.target.value)}
             placeholder="Ex: Aitor"
-            className="w-full px-4 py-2.5 rounded-xl bg-slate-900/90 border border-slate-700 text-center text-base font-bold text-white focus:outline-none focus:border-sky-400"
+            className="w-full px-4 py-2.5 bg-[#0a1738] text-center text-base font-black text-white focus:outline-none focus:ring-2 focus:ring-[#ffde00]"
           />
         </div>
 
-        {/* Action Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        {/* Action Cards — Non-parallel Comic Panels! */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {/* Create Room */}
-          <div className="bg-slate-900/85 border border-red-500/30 rounded-2xl p-6 flex flex-col justify-between gap-5 shadow-xl">
+          <div className="comic-panel comic-panel-tilt-l comic-villain-zone p-6 flex flex-col justify-between gap-5">
             <div className="space-y-2">
-              <div className="w-11 h-11 rounded-xl bg-red-600/20 border border-red-500/40 flex items-center justify-center text-red-400">
+              <div className="w-12 h-12 rounded-xl bg-[#ffde00] border-2 border-black flex items-center justify-center text-black shadow-[3px_3px_0_#000]">
                 <Swords className="w-6 h-6" />
               </div>
-              <h2 className="text-xl font-black text-white">Crear Partida / Sala</h2>
-              <p className="text-sm text-slate-400">
+              <h2 className="text-2xl text-[#ffde00]">Crear Partida / Sala</h2>
+              <p className="text-sm text-rose-100">
                 Obre una sala nova per jugar sol, a 2 mans, o comparteix l&apos;enllaç amb fins a 3 amics en temps real.
               </p>
             </div>
             <button
               onClick={() => enterRoom(generateRoomCode(), true)}
-              className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-red-600/25 cursor-pointer transition"
+              className="comic-display w-full py-3 px-4 bg-[#e62429] hover:bg-[#ff3338] text-white text-lg tracking-wider flex items-center justify-center gap-2 cursor-pointer"
             >
-              Crear Sala Nova <ArrowRight className="w-4 h-4" />
+              CREAR SALA NOVA! <ArrowRight className="w-4 h-4" />
             </button>
           </div>
 
           {/* Join Room */}
-          <div className="bg-slate-900/85 border border-sky-500/30 rounded-2xl p-6 flex flex-col justify-between gap-5 shadow-xl">
+          <div className="comic-panel comic-hero-zone p-6 flex flex-col justify-between gap-5">
             <div className="space-y-2">
-              <div className="w-11 h-11 rounded-xl bg-sky-500/20 border border-sky-400/40 flex items-center justify-center text-sky-300">
+              <div className="w-12 h-12 rounded-xl bg-[#00d4ff] border-2 border-black flex items-center justify-center text-black shadow-[3px_3px_0_#000]">
                 <Users className="w-6 h-6" />
               </div>
-              <h2 className="text-xl font-black text-white">Unir-se a una Sala</h2>
-              <p className="text-sm text-slate-400">
+              <h2 className="text-2xl text-[#00d4ff]">Unir-se a una Sala</h2>
+              <p className="text-sm text-sky-100">
                 Introdueix el codi de 6 lletres que t&apos;ha passat el teu amic per entrar al seu tauler.
               </p>
             </div>
@@ -600,26 +599,35 @@ export default function HomePage() {
                 onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
                 placeholder="CODI (EX: X7K2P9)"
                 maxLength={8}
-                className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-center font-mono text-base font-black tracking-widest text-white placeholder-slate-600 focus:outline-none focus:border-sky-400"
+                className="w-full px-3 py-2.5 bg-[#07122e] text-center font-mono text-base font-black tracking-widest text-[#ffde00] placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-[#00d4ff]"
               />
               <button
                 disabled={joinCodeInput.trim().length < 3}
                 onClick={() => enterRoom(joinCodeInput, false)}
-                className="w-full py-3 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition"
+                className="comic-display w-full py-3 px-4 bg-[#00b4ff] hover:bg-[#33c8ff] disabled:opacity-40 text-black text-lg tracking-wider flex items-center justify-center gap-2 cursor-pointer"
+                style={{ textShadow: "none" }}
               >
-                Entrar a la Sala <Globe className="w-4 h-4" />
+                ENTRAR A LA SALA! <Globe className="w-4 h-4" />
               </button>
             </div>
           </div>
 
           {/* Card Explorer */}
-          <div className="bg-slate-900/85 border border-amber-500/30 rounded-2xl p-6 flex flex-col justify-between gap-5 shadow-xl">
+          <div
+            className="comic-panel comic-panel-tilt-r p-6 flex flex-col justify-between gap-5"
+            style={{
+              backgroundColor: "#6e4700",
+              backgroundImage:
+                "radial-gradient(rgba(0,0,0,0.28) 1.5px, transparent 1.5px), linear-gradient(135deg, #c77d00 0%, #7d4800 55%, #472400 100%)",
+              backgroundSize: "10px 10px, 100% 100%",
+            }}
+          >
             <div className="space-y-2">
-              <div className="w-11 h-11 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300">
+              <div className="w-12 h-12 rounded-xl bg-[#e62429] border-2 border-black flex items-center justify-center text-white shadow-[3px_3px_0_#000]">
                 <BookOpen className="w-6 h-6" />
               </div>
-              <h2 className="text-xl font-black text-white">Explorador de Cartes</h2>
-              <p className="text-sm text-slate-400">
+              <h2 className="text-2xl text-[#ffde00]">Explorador de Cartes</h2>
+              <p className="text-sm text-amber-100">
                 Cerca entre les {cards.length.toLocaleString("ca-ES")} cartes oficials de MarvelCDB: herois, aliats, vilans i conjunts modulars.
               </p>
             </div>
@@ -628,9 +636,10 @@ export default function HomePage() {
                 setPreviousView("home");
                 setView("browser");
               }}
-              className="w-full py-3 px-4 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition"
+              className="comic-display w-full py-3 px-4 bg-[#ffde00] hover:bg-[#ffe838] text-black text-lg tracking-wider flex items-center justify-center gap-2 cursor-pointer"
+              style={{ textShadow: "none" }}
             >
-              Explorar Catàleg <Shield className="w-4 h-4" />
+              EXPLORAR CATÀLEG! <Shield className="w-4 h-4" />
             </button>
           </div>
         </div>

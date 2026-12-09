@@ -116,18 +116,18 @@ export function PhaseReferenceBar({
 
   return (
     <div
-      className={`shrink-0 border-b px-3 py-1 flex items-center justify-between gap-2 overflow-x-auto ${
+      className={`shrink-0 border-b-[3px] border-black px-3 py-1 flex items-center justify-between gap-2 overflow-x-auto ${
         isPlayerPhase
-          ? "bg-sky-950/35 border-sky-500/20"
-          : "bg-red-950/40 border-red-500/25"
+          ? "bg-[#0e2a66]"
+          : "bg-[#6b0f1d]"
       }`}
     >
       <div className="flex items-center gap-1.5 min-w-max">
         <span
-          className={`text-[10px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded ${
+          className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 border-2 border-black shadow-[2px_2px_0_#000] -rotate-1 ${
             isPlayerPhase
-              ? "bg-sky-500/20 text-sky-300"
-              : "bg-red-500/20 text-red-300"
+              ? "bg-[#ffde00] text-black"
+              : "bg-[#e62429] text-white"
           }`}
         >
           {isPlayerPhase ? "Fases Jugadors" : "Fases Vilà"}

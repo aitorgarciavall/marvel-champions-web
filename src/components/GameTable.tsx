@@ -492,29 +492,31 @@ export function GameTable({
       {/* TOP COMMAND BAR */}
       <header className="shrink-0 z-30 bg-slate-950/92 backdrop-blur-md border-b border-slate-800 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 flex-wrap">
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-600/20 border border-red-500/40">
-            <span className="font-black text-xs tracking-wider text-red-400">MC</span>
-            <span className="font-mono text-xs font-bold text-white">{state.roomId}</span>
+          <div className="flex items-center gap-1.5 px-2.5 py-1 bg-[#e62429] border-2 border-black shadow-[2px_2px_0_#000] -rotate-1">
+            <span className="comic-display text-sm tracking-wider text-[#ffde00]">MC</span>
+            <span className="font-mono text-xs font-black text-white">{state.roomId}</span>
             <button
               onClick={copyInvite}
-              className="text-sky-300 hover:text-white cursor-pointer"
+              className="text-[#ffde00] hover:text-white cursor-pointer !border-0 !shadow-none !p-0"
               title="Copiar enllaç de sala"
             >
-              {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
             </button>
           </div>
 
-          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-semibold text-emerald-300">
+          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#0d285e] border-2 border-black text-[11px] font-black text-[#00d4ff] shadow-[2px_2px_0_#000]">
             <Wifi className="w-3 h-3" /> {peersCount + 1} en línia
           </span>
 
-          {/* Round & Phase */}
-          <div className="flex items-center gap-2 px-3 py-1 rounded-lg bg-slate-900 border border-slate-700/80">
-            <span className="text-xs font-black text-amber-300">Ronda {state.round}</span>
-            <span className="text-slate-600">|</span>
+          {/* Round & Phase — Comic Caption Box! */}
+          <div className="comic-caption-box flex items-center gap-2 px-3 py-1">
+            <span className="comic-display text-sm text-black" style={{ textShadow: "none" }}>
+              RONDA {state.round}
+            </span>
+            <span className="text-black/40 font-black">|</span>
             <span
-              className={`text-xs font-bold ${
-                state.phase === "player" ? "text-sky-300" : "text-red-400"
+              className={`text-xs font-black uppercase ${
+                state.phase === "player" ? "text-[#0a369d]" : "text-[#c40c14]"
               }`}
             >
               {state.phase === "player" ? "Fase dels Jugadors" : "Fase del Vilà"}
@@ -801,7 +803,7 @@ export function GameTable({
             />
           )}
           {/* ================= VILLAIN ZONE ================= */}
-          <section className="bg-gradient-to-b from-red-950/35 to-slate-900/80 border border-red-900/40 rounded-2xl p-3.5 shadow-xl space-y-3">
+          <section className="comic-panel comic-villain-zone rounded-2xl p-3.5 space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-4">
               {/* Villain Card + Controls */}
               <div className="flex items-start gap-3">
@@ -1544,10 +1546,10 @@ export function GameTable({
               return (
                 <section
                   key={player.id}
-                  className={`rounded-2xl border p-3.5 transition ${
+                  className={`comic-panel comic-hero-zone rounded-2xl p-3.5 transition ${
                     isFocused
-                      ? "bg-slate-900/90 border-sky-500/45 shadow-xl shadow-sky-950/30"
-                      : "bg-slate-900/60 border-slate-800"
+                      ? "ring-2 ring-[#ffde00]"
+                      : "opacity-95"
                   }`}
                 >
                   {/* Player Header */}
@@ -2778,7 +2780,7 @@ export function GameTable({
             : null;
 
           return (
-            <div className="shrink-0 z-20 bg-slate-950/95 backdrop-blur-md border-t border-sky-500/35 px-4 py-2 shadow-2xl">
+            <div className="comic-hand-dock shrink-0 z-20 px-4 py-2">
               {/* HAND TRIM WARNING BANNER */}
               {needsHandTrim && excessHandCount > 0 && (
                 <div className="mb-2 rounded-xl bg-rose-950/70 border border-rose-400/70 px-3 py-1.5 flex items-center justify-between gap-2 text-xs">

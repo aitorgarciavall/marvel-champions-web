@@ -154,7 +154,7 @@ export function GameLobby({
   return (
     <div className="max-w-6xl mx-auto px-4 py-6 space-y-6">
       {/* Top Room Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 bg-slate-900/85 border border-slate-800 rounded-2xl p-4 shadow-xl">
+      <div className="comic-panel flex flex-wrap items-center justify-between gap-4 bg-[#10265c] rounded-2xl p-4">
         <div className="flex items-center gap-3">
           <button
             onClick={onLeave}
@@ -230,10 +230,10 @@ export function GameLobby({
       {/* Main Grid: Scenario + Players */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Scenario Selector */}
-        <div className="lg:col-span-5 bg-slate-900/85 border border-slate-800 rounded-2xl p-5 space-y-5">
+        <div className="comic-panel comic-villain-zone lg:col-span-5 rounded-2xl p-5 space-y-5">
           <div className="flex items-center justify-between">
-            <h2 className="text-lg font-black text-white flex items-center gap-2">
-              <Swords className="w-5 h-5 text-red-500" /> Escenari del Vilà
+            <h2 className="text-2xl text-[#ffde00] flex items-center gap-2">
+              <Swords className="w-5 h-5 text-[#ffde00]" /> Escenari del Vilà
             </h2>
             {!isHost && (
               <span className="text-[11px] text-slate-400">Només l&apos;amfitrió pot canviar-lo</span>
@@ -469,10 +469,10 @@ export function GameLobby({
         </div>
 
         {/* Right: Players & Decks */}
-        <div className="lg:col-span-7 bg-slate-900/85 border border-slate-800 rounded-2xl p-5 space-y-4">
+        <div className="comic-panel comic-hero-zone lg:col-span-7 rounded-2xl p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-lg font-black text-white flex items-center gap-2">
-              <Users className="w-5 h-5 text-sky-400" /> Herois a la Sala ({state.lobbyPlayers.length}/4)
+            <h2 className="text-2xl text-[#00d4ff] flex items-center gap-2">
+              <Users className="w-5 h-5 text-[#ffde00]" /> Herois a la Sala ({state.lobbyPlayers.length}/4)
             </h2>
             {isHost && state.lobbyPlayers.length < 4 && (
               <button

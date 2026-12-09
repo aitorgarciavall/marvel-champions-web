@@ -1,35 +1,274 @@
 @import "tailwindcss";
 
+:root {
+  --comic-red: #e62429;
+  --comic-yellow: #ffde00;
+  --comic-blue: #1565ff;
+  --comic-cyan: #00d4ff;
+  --comic-green: #16c963;
+  --comic-ink: #000000;
+}
+
 @layer base {
   body {
-    background-color: #070b14;
+    background-color: #0d2154;
     background-image:
-      radial-gradient(circle at 15% 15%, rgba(230, 36, 41, 0.12), transparent 38%),
-      radial-gradient(circle at 85% 20%, rgba(56, 189, 248, 0.1), transparent 36%),
-      radial-gradient(circle at 50% 90%, rgba(245, 158, 11, 0.08), transparent 40%),
-      linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
-    background-size: 100% 100%, 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+      /* Ben-Day comic halftone dots in black ink */
+      radial-gradient(rgba(0, 0, 0, 0.42) 1.6px, transparent 1.6px),
+      radial-gradient(rgba(255, 222, 0, 0.09) 1.2px, transparent 1.2px),
+      /* Pop-art superhero color bursts */
+      radial-gradient(circle at 12% 14%, rgba(230, 36, 41, 0.38), transparent 40%),
+      radial-gradient(circle at 88% 18%, rgba(0, 212, 255, 0.28), transparent 38%),
+      radial-gradient(circle at 52% 92%, rgba(255, 222, 0, 0.22), transparent 44%),
+      linear-gradient(155deg, #102a6c 0%, #0b1942 55%, #1a0c2e 100%);
+    background-size: 12px 12px, 24px 24px, 100% 100%, 100% 100%, 100% 100%, 100% 100%;
+    background-position: 0 0, 6px 6px, 0 0, 0 0, 0 0, 0 0;
     background-attachment: fixed;
-    font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-family: var(--font-comic-body), "Comic Neue", "Comic Sans MS", cursive, sans-serif;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+  }
+
+  /* Comic book display headings with crisp black ink outline */
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-comic-display), "Bangers", Impact, sans-serif;
+    letter-spacing: 0.055em;
+    text-shadow:
+      2px 2px 0 #000,
+      -1px -1px 0 #000,
+      1px -1px 0 #000,
+      -1px 1px 0 #000;
   }
 }
 
-/* Custom sleek dark scrollbars */
+/* ============================================================================
+   COMIC BOOK INKED PANELS (NON-PARALLEL EDGES + THICK UNEVEN BLACK INK LINES)
+   ============================================================================ */
+
+.comic-display {
+  font-family: var(--font-comic-display), "Bangers", Impact, sans-serif !important;
+  letter-spacing: 0.06em;
+  text-shadow:
+    2px 2px 0 #000,
+    -1px -1px 0 #000,
+    1px -1px 0 #000,
+    -1px 1px 0 #000;
+}
+
+.comic-title-huge {
+  font-family: var(--font-comic-display), "Bangers", Impact, sans-serif !important;
+  letter-spacing: 0.06em;
+  text-shadow:
+    5px 5px 0 #000,
+    -2px -2px 0 #000,
+    2px -2px 0 #000,
+    -2px 2px 0 #000,
+    0 3px 0 #000;
+}
+
+.comic-caption-box {
+  background-color: #ffde00 !important;
+  color: #000000 !important;
+  border: 3px solid #000000 !important;
+  border-bottom-width: 4.5px !important;
+  border-right-width: 4px !important;
+  border-radius: 3px 12px 4px 10px / 10px 4px 11px 3px !important;
+  box-shadow: 4px 4px 0 #000000 !important;
+  text-shadow: none !important;
+  transform: rotate(-0.8deg);
+}
+
+.comic-masthead {
+  background-color: #e62429;
+  color: #ffffff;
+  border: 3.5px solid #000000;
+  border-bottom-width: 5px;
+  border-right-width: 5px;
+  border-radius: 4px 10px 3px 8px / 8px 3px 9px 4px;
+  box-shadow: 5px 5px 0 #000000;
+  transform: rotate(-1.5deg) skewX(-4deg);
+  display: inline-block;
+  padding: 0.05em 0.28em;
+}
+
+/* Main comic panel with hand-inked uneven black border (SVG turbulence on ::after only!) */
+.comic-panel {
+  position: relative;
+  border: 3.5px solid #000000 !important;
+  border-top-width: 3px !important;
+  border-right-width: 5px !important;
+  border-bottom-width: 5.5px !important;
+  border-left-width: 3.5px !important;
+  border-radius: 16px 5px 20px 7px / 6px 18px 5px 15px !important;
+  box-shadow: 7px 7px 0px #000000 !important;
+  isolation: isolate;
+}
+
+.comic-panel::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  pointer-events: none;
+  border-style: solid;
+  border-color: #000000;
+  border-top-width: 3.5px;
+  border-right-width: 5.5px;
+  border-bottom-width: 5px;
+  border-left-width: 3px;
+  border-radius: 17px 5px 21px 7px / 6px 19px 5px 16px;
+  filter: url(#comic-ink-edge);
+  z-index: 2;
+}
+
+/* Non-parallel trapezoidal tilted comic panel variants */
+.comic-panel-tilt-l {
+  transform: perspective(1200px) rotateY(1.2deg) rotate(-0.45deg);
+  border-radius: 22px 6px 14px 10px / 7px 14px 6px 20px !important;
+}
+
+.comic-panel-tilt-r {
+  transform: perspective(1200px) rotateY(-1.2deg) rotate(0.45deg);
+  border-radius: 6px 22px 10px 16px / 18px 6px 20px 6px !important;
+}
+
+.comic-panel-skew {
+  clip-path: polygon(0.4% 0.8%, 99.7% 0%, 99.2% 99.4%, 0% 100%);
+}
+
+/* Vibrant Comic Villain Zone (Crimson + Halftone + Heavy Ink) */
+.comic-villain-zone {
+  background-color: #6b0f1d !important;
+  background-image:
+    radial-gradient(rgba(0, 0, 0, 0.34) 1.5px, transparent 1.5px),
+    linear-gradient(135deg, rgba(230, 36, 41, 0.55) 0%, rgba(107, 15, 29, 0.94) 55%, rgba(56, 7, 20, 0.98) 100%) !important;
+  background-size: 10px 10px, 100% 100% !important;
+}
+
+/* Vibrant Comic Hero Zone (Electric Cobalt Blue + Halftone + Heavy Ink) */
+.comic-hero-zone {
+  background-color: #10327a !important;
+  background-image:
+    radial-gradient(rgba(0, 0, 0, 0.3) 1.5px, transparent 1.5px),
+    linear-gradient(135deg, rgba(21, 101, 255, 0.48) 0%, rgba(16, 50, 122, 0.94) 55%, rgba(11, 28, 72, 0.98) 100%) !important;
+  background-size: 10px 10px, 100% 100% !important;
+}
+
+/* Vibrant Comic Hand Dock */
+.comic-hand-dock {
+  background-color: #0b1b44 !important;
+  background-image:
+    radial-gradient(rgba(0, 0, 0, 0.36) 1.4px, transparent 1.4px),
+    linear-gradient(180deg, #132c6b 0%, #091536 100%) !important;
+  background-size: 10px 10px, 100% 100% !important;
+  border-top: 4.5px solid #000000 !important;
+  box-shadow: 0 -4px 0 #ffde00, 0 -8px 0 #000000 !important;
+}
+
+/* ============================================================================
+   GLOBAL COMIC OVERRIDES FOR ALL CARDS, CONTAINERS, BUTTONS & INPUTS
+   ============================================================================ */
+
+@layer components {
+  /* Every rounded-2xl / modal box automatically gets non-parallel comic ink corners & black shadow */
+  div[class*="rounded-2xl"],
+  section[class*="rounded-2xl"] {
+    border-color: #000000 !important;
+    border-style: solid;
+    border-top-width: 3px;
+    border-right-width: 4.5px;
+    border-bottom-width: 5px;
+    border-left-width: 3px;
+    border-radius: 15px 5px 19px 6px / 5px 17px 5px 14px;
+    box-shadow: 5px 5px 0px #000000;
+  }
+
+  div[class*="rounded-2xl"]:nth-of-type(even),
+  section[class*="rounded-2xl"]:nth-of-type(even) {
+    border-radius: 6px 18px 5px 15px / 16px 5px 15px 6px;
+    border-top-width: 3.5px;
+    border-left-width: 4.5px;
+    border-right-width: 3px;
+    border-bottom-width: 5px;
+  }
+
+  /* Inner rounded-xl cards (HP boxes, subpanels, encounter zones) */
+  div[class*="rounded-xl"] {
+    border-color: #000000;
+    border-radius: 11px 4px 13px 5px / 4px 12px 4px 10px;
+    box-shadow: 3px 3px 0px rgba(0, 0, 0, 0.92);
+  }
+
+  /* Comic-book inked buttons: uneven thick black borders, crisp hard shadow, snappy press */
+  button:not([class*="rounded-full"]) {
+    border-color: #000000 !important;
+    border-style: solid;
+    border-top-width: 2px;
+    border-left-width: 2px;
+    border-right-width: 3px;
+    border-bottom-width: 3.5px;
+    border-radius: 9px 3px 10px 4px / 4px 9px 3px 8px;
+    box-shadow: 2.5px 2.5px 0px #000000;
+    transition: transform 80ms ease, box-shadow 80ms ease, filter 120ms ease;
+  }
+
+  button:not([class*="rounded-full"]):not(:disabled):hover {
+    filter: brightness(1.1);
+    transform: translate(-1px, -1px) rotate(-0.3deg);
+    box-shadow: 3.5px 3.5px 0px #000000;
+  }
+
+  button:not([class*="rounded-full"]):not(:disabled):active {
+    transform: translate(2px, 2px);
+    box-shadow: 0.5px 0.5px 0px #000000;
+  }
+
+  /* Inputs, selects & textareas in comic ink */
+  input,
+  select,
+  textarea {
+    border-color: #000000 !important;
+    border-width: 2.5px !important;
+    border-bottom-width: 3.5px !important;
+    border-radius: 9px 3px 10px 4px / 4px 9px 4px 8px !important;
+    box-shadow: 3px 3px 0px #000000;
+  }
+
+  /* Header & sidebar solid ink dividers */
+  header {
+    background-color: #0c1b42 !important;
+    background-image:
+      radial-gradient(rgba(0, 0, 0, 0.35) 1.3px, transparent 1.3px),
+      linear-gradient(90deg, #142b6b 0%, #0d1d4a 50%, #241038 100%) !important;
+    background-size: 10px 10px, 100% 100% !important;
+    border-bottom: 4px solid #000000 !important;
+    box-shadow: 0 3px 0 #ffde00, 0 6px 0 #000000;
+  }
+
+  aside {
+    background-color: #0a1738 !important;
+    border-left: 4px solid #000000 !important;
+  }
+}
+
+/* Comic-styled bold scrollbars */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 9px;
+  height: 9px;
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.5);
+  background: #071029;
+  border-left: 2px solid #000;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.45);
-  border-radius: 9999px;
+  background: #ffde00;
+  border: 2px solid #000000;
+  border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.7);
+  background: #e62429;
 }
