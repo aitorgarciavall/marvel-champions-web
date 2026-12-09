@@ -22,6 +22,7 @@ import {
   getCardResourceAbility,
   getCardResources,
   getCardStatModifiers,
+  getEncounterTriggeredActivation,
   getEventFormRestriction,
   getHazardIconCount,
   getHinderAmount,
@@ -511,7 +512,16 @@ export type GameAction =
       attackTarget?: AttackTarget;
       thwartTarget?: ThwartTarget;
     }
-  | { type: "VILLAIN_ACTIVATE"; targetPlayerId: string }
+  | { type: "VILLAIN_ACTIVATE"; targetPlayerId: string; forceKind?: "attack" | "scheme" }
+  | {
+      type: "CANCEL_REVEALED_ENCOUNTER";
+      actorPlayerId: string;
+      interruptCardUid: string;
+      paymentCardUids: string[];
+      bonusResources?: number;
+      costDiscount?: number;
+      freePlay?: boolean;
+    }
   | {
       type: "UPDATE_ACTIVATION";
       defenseMode?: "undefended" | "hero" | "ally";
@@ -1218,9 +1228,11 @@ function routeRevealedEncounter(
     },
   };
 
+  const isAlterEgo = Boolean(player?.isAlterEgo);
   const inciteVal = getInciteValue(info);
-  const hasSurge = hasSurgeKeyword(info);
+  const hasSurge = hasSurgeKeyword(info, isAlterEgo);
   const hasPeril = hasPerilKeyword(info);
+  const triggered = getEncounterTriggeredActivation(info, isAlterEgo);
   const isQuickstrikeHero =
     info?.type_code === "minion" &&
     hasQuickstrikeKeyword(info) &&
@@ -1258,11 +1270,15 @@ function routeRevealedEncounter(
     ? {
         id: uid("rev"),
         code: card.code,
+        cardUid: revealed.uid,
         playerId,
         playerName: actorName,
+        playerWasAlterEgo: isAlterEgo,
         isShadowOfThePast: isShadowOfThePastCard(info),
         hasSurge,
         hasPeril,
+        triggersVillainAttack: triggered.villainAttack,
+        triggersVillainScheme: triggered.villainScheme,
         quickstrikeMinionUid: isQuickstrikeHero ? revealed.uid : undefined,
       }
     : baseState.lastRevealedEncounter;
@@ -1338,6 +1354,14 @@ function routeRevealedEncounter(
     };
   }
 
+  const formEffectTag = triggered.villainAttack
+    ? " · ⚔️ El vilà t'ataca!"
+    : triggered.villainScheme
+    ? " · 📋 El vilà conspira!"
+    : hasSurge
+    ? " · 🌊 ONADA!"
+    : "";
+
   return {
     ...baseState,
     villain: {
@@ -1348,9 +1372,9 @@ function routeRevealedEncounter(
     log: pushLog(
       baseState.log,
       actorName,
-      `revela "${cardName}" (${info?.type_name ?? "Encontre"}) → resol l'efecte i va al descart d'encontres${
-        hasSurge ? " · 🌊 ONADA!" : ""
-      }.`
+      `revela "${cardName}" (${info?.type_name ?? "Encontre"} · en ${
+        isAlterEgo ? "Alter-Ego" : "Heroi"
+      })${formEffectTag} → resol l'efecte i va al descart d'encontres.`
     ),
   };
 }
@@ -2848,9 +2872,10 @@ export function applyGameAction(
       );
 
       const vKw = getVillainKeywords(state.villain, catalog);
+      const shouldAttack = action.forceKind ? action.forceKind === "attack" : !target.isAlterEgo;
 
-      // Hero form -> Villain Attacks!
-      if (!target.isAlterEgo) {
+      // Hero form (or forced attack) -> Villain Attacks!
+      if (shouldAttack) {
         if (isStatusEffective(state.villain.status, "stunned", vKw.steady)) {
           return {
             ...state,
@@ -3480,6 +3505,133 @@ export function applyGameAction(
 
     case "DISMISS_REVEALED_ENCOUNTER": {
       return { ...state, lastRevealedEncounter: null, updatedAt: now };
+    }
+
+    case "CANCEL_REVEALED_ENCOUNTER": {
+      const alert = state.lastRevealedEncounter;
+      if (!alert) return state;
+      const actor = state.players.find((p) => p.id === action.actorPlayerId);
+      if (!actor) return state;
+      const interruptCard = actor.hand.find((c) => c.uid === action.interruptCardUid);
+      if (!interruptCard) return state;
+      const interruptInfo = catalog.byCode.get(interruptCard.code);
+      if (!interruptInfo) return state;
+
+      const revealedInfo = catalog.byCode.get(alert.code);
+      const uniquePayUids = Array.from(new Set(action.paymentCardUids)).filter(
+        (u) => u !== action.interruptCardUid
+      );
+      const paymentCards = uniquePayUids
+        .map((u) => actor.hand.find((c) => c.uid === u))
+        .filter((c): c is CardInstance => Boolean(c));
+
+      const pendingDiscount = actor.nextCardCostDiscount ?? 0;
+      const effectiveCost = Math.max(
+        0,
+        (interruptInfo.cost ?? 0) - pendingDiscount - (action.costDiscount ?? 0)
+      );
+      const cardsPaymentTotal = paymentCards.reduce((sum, pc) => {
+        const pInfo = catalog.byCode.get(pc.code);
+        return sum + getResourceValueForTarget(pInfo, interruptInfo).count;
+      }, 0);
+      const existingPool = poolTotal(actor.resourcePool);
+      const totalPaid = existingPool + cardsPaymentTotal + (action.bonusResources ?? 0);
+
+      if (!action.freePlay && totalPaid < effectiveCost) {
+        return {
+          ...state,
+          log: pushLog(
+            state.log,
+            actor.name,
+            `⚠️ No pots jugar "${interruptInfo.name}" (cost ${effectiveCost}): només has pagat ${totalPaid}.`,
+            "system"
+          ),
+          updatedAt: now,
+        };
+      }
+
+      const spentSet = new Set([action.interruptCardUid, ...paymentCards.map((c) => c.uid)]);
+      const discardedAll = [interruptCard, ...paymentCards].map((c) => ({
+        ...c,
+        exhausted: false,
+      }));
+
+      // If the interrupt cancels the ENTIRE encounter card ("cancel all of its effects and discard it")
+      // and the revealed card entered play (minion/sideScheme/attachment/environment), remove it to encounterDiscard!
+      const cancelsWholeCard = /cancel all of its effects and discard it/i.test(
+        interruptInfo.real_text || ""
+      );
+      let nextVillain = state.villain;
+      let removedCard: CardInstance | undefined;
+
+      let players = state.players.map((p) => {
+        let nextP = p;
+        if (p.id === actor.id) {
+          nextP = {
+            ...nextP,
+            hand: p.hand.filter((c) => !spentSet.has(c.uid)),
+            discard: [...discardedAll, ...p.discard],
+            resourcePool: emptyResourcePool(),
+            nextCardCostDiscount: 0,
+          };
+        }
+        if (cancelsWholeCard && alert.cardUid) {
+          const m = nextP.engagedMinions.find((x) => x.uid === alert.cardUid);
+          if (m) {
+            removedCard = m;
+            nextP = {
+              ...nextP,
+              engagedMinions: nextP.engagedMinions.filter((x) => x.uid !== alert.cardUid),
+            };
+          }
+        }
+        return nextP;
+      });
+
+      if (cancelsWholeCard && alert.cardUid && nextVillain) {
+        const ss = nextVillain.sideSchemes.find((x) => x.uid === alert.cardUid);
+        const att = nextVillain.attachments.find((x) => x.uid === alert.cardUid);
+        const env = nextVillain.environments.find((x) => x.uid === alert.cardUid);
+        const found = ss || att || env || removedCard;
+        if (found) {
+          nextVillain = {
+            ...nextVillain,
+            sideSchemes: nextVillain.sideSchemes.filter((x) => x.uid !== alert.cardUid),
+            attachments: nextVillain.attachments.filter((x) => x.uid !== alert.cardUid),
+            environments: nextVillain.environments.filter((x) => x.uid !== alert.cardUid),
+            encounterDiscard: [
+              { ...found, exhausted: false, damage: 0, threat: 0, status: emptyStatus() },
+              ...nextVillain.encounterDiscard,
+            ],
+          };
+        }
+      }
+
+      const payNames = paymentCards.map((c) => catalog.byCode.get(c.code)?.name ?? c.code);
+      const payDesc = action.freePlay
+        ? "gratis"
+        : `pagant ${totalPaid}/${effectiveCost}${
+            payNames.length > 0 ? ` amb ${payNames.join(" + ")}` : ""
+          }`;
+      const getBehindMeHint = /the villain attacks you instead/i.test(interruptInfo.real_text || "")
+        ? " ⚠️ Recorda: el vilà t'ataca a tu en lloc de la perfídia!"
+        : "";
+
+      return {
+        ...state,
+        players,
+        villain: nextVillain,
+        lastRevealedEncounter: null,
+        log: pushLog(
+          state.log,
+          actor.name,
+          `🛡️ juga la Interrupció "${interruptInfo.name}" (${payDesc}) → ANUL·LA "${
+            revealedInfo?.name ?? alert.code
+          }"!${getBehindMeHint}`,
+          "phase"
+        ),
+        updatedAt: now,
+      };
     }
 
     case "TOGGLE_EXHAUST_CARD": {

@@ -223,11 +223,15 @@ export interface VillainActivationState {
 export interface RevealedEncounterAlert {
   id: string;
   code: string;
+  cardUid?: string;
   playerId: string;
   playerName: string;
+  playerWasAlterEgo?: boolean;
   isShadowOfThePast?: boolean;
   hasSurge?: boolean;
   hasPeril?: boolean;
+  triggersVillainAttack?: boolean;
+  triggersVillainScheme?: boolean;
   quickstrikeMinionUid?: string;
 }
 

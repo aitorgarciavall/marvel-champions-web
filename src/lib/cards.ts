@@ -592,9 +592,116 @@ export function hasVillainousKeyword(card?: CardData): boolean {
   return /\bVillainous\b|\bInfame\b/i.test(txt);
 }
 
-export function hasSurgeKeyword(card?: CardData): boolean {
-  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
-  return /\bSurge\b|\bOleada\b/i.test(txt);
+export function hasSurgeKeyword(card?: CardData, isAlterEgo?: boolean): boolean {
+  if (!card) return false;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  const es = stripHtmlKeepIcons(card.text || "");
+  const txt = en || es;
+  if (!/\bSurge\b|\bOleada\b/i.test(txt)) return false;
+
+  // Check if Surge is ONLY inside a form-specific "When Revealed (Alter-Ego)" or "(Hero)" clause!
+  // Example: Stampede (01106) / Assault (01189): "When Revealed (Alter-Ego): This card gains surge."
+  if (typeof isAlterEgo === "boolean" && en) {
+    const lines = en
+      .split(/(?=(?:When Revealed|Forced|Boost|Hero|Alter-Ego))/i)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    // Unconditional keyword "Surge." outside form-conditional clauses
+    const hasUnconditionalSurge = lines.some(
+      (line) =>
+        /\bSurge\./i.test(line) &&
+        !/When Revealed\s*\((?:Alter-Ego|Hero)\)/i.test(line) &&
+        !/gains?\s+surge/i.test(line)
+    );
+    if (hasUnconditionalSurge) return true;
+
+    const aeSurge = lines.some(
+      (line) => /When Revealed\s*\(Alter-Ego\)/i.test(line) && /\bsurge\b/i.test(line)
+    );
+    const heroSurge = lines.some(
+      (line) => /When Revealed\s*\(Hero\)/i.test(line) && /\bsurge\b/i.test(line)
+    );
+    if (aeSurge || heroSurge) {
+      return isAlterEgo ? aeSurge : heroSurge;
+    }
+
+    // Check "if you are in alter-ego form, this card gains surge"
+    if (/in alter-ego form[^.]*gains?\s+surge/i.test(en)) return isAlterEgo;
+    if (/in hero form[^.]*gains?\s+surge/i.test(en)) return !isAlterEgo;
+  }
+
+  return true;
+}
+
+/**
+ * Detects whether a revealed encounter card triggers an immediate Villain Attack
+ * or Villain Scheme for the target player's CURRENT form (Hero vs Alter-Ego).
+ */
+export function getEncounterTriggeredActivation(
+  card: CardData | undefined,
+  isAlterEgo: boolean
+): { villainAttack: boolean; villainScheme: boolean } {
+  if (!card || card.type_code !== "treachery") {
+    return { villainAttack: false, villainScheme: false };
+  }
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  if (!en) return { villainAttack: false, villainScheme: false };
+
+  // Exclude Boost-only text at the end of the card
+  const mainPart = en.split(/\bBoost\s*:/i)[0] || en;
+
+  // Split into sections by "When Revealed (Alter-Ego)" vs "When Revealed (Hero)"
+  const aeMatch = mainPart.match(/When Revealed\s*\(Alter-Ego\)\s*:([\s\S]*?)(?=When Revealed\s*\(Hero\)|$)/i);
+  const heroMatch = mainPart.match(/When Revealed\s*\(Hero\)\s*:([\s\S]*?)(?=When Revealed\s*\(Alter-Ego\)|$)/i);
+
+  let activeText = mainPart;
+  if (aeMatch || heroMatch) {
+    activeText = isAlterEgo ? aeMatch?.[1] ?? "" : heroMatch?.[1] ?? "";
+  }
+
+  const villainAttack =
+    /\b(?:the villain|rhino|klaw|ultron|[A-Z][a-z]+)\s+attacks\s+you\b/i.test(activeText) &&
+    !isAlterEgo;
+  const villainScheme =
+    /\b(?:the villain|rhino|klaw|ultron|[A-Z][a-z]+)\s+schemes\b/i.test(activeText);
+
+  return { villainAttack, villainScheme };
+}
+
+/**
+ * Checks if a player card (e.g. Enhanced Spider-Sense, Get Behind Me!, Warp Reality,
+ * Metaknowledge, Order and Chaos, Telepathic Suggestion...) can be played as an Interrupt
+ * to cancel a just-revealed encounter card!
+ */
+export function canCardCancelRevealedEncounter(
+  playerCard: CardData | undefined,
+  encounterCard: CardData | undefined,
+  playerIsAlterEgo: boolean
+): boolean {
+  if (!playerCard || !encounterCard) return false;
+  if (playerCard.type_code !== "event") return false;
+  const en = stripHtmlKeepIcons(playerCard.real_text || "");
+  if (!en) return false;
+
+  // Must be an Interrupt that cancels a revealed encounter or treachery
+  if (!/\bInterrupt\b/i.test(en) || !/\bcancel\b/i.test(en)) return false;
+
+  // Form restriction (Hero Interrupt requires Hero form; Alter-Ego Interrupt requires Alter-Ego)
+  if (/\bHero Interrupt\b/i.test(en) && playerIsAlterEgo) return false;
+  if (/\bAlter-Ego Interrupt\b/i.test(en) && !playerIsAlterEgo) return false;
+
+  const isTreacheryOnly =
+    /when a treachery card is revealed/i.test(en) &&
+    !/when an encounter card is revealed|when you reveal a card from the encounter deck/i.test(en);
+
+  if (isTreacheryOnly) {
+    return encounterCard.type_code === "treachery";
+  }
+
+  return /when (?:an encounter|a) card is revealed|when you reveal a card from the encounter deck/i.test(
+    en
+  );
 }
 
 export function hasPerilKeyword(card?: CardData): boolean {

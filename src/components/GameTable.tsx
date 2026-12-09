@@ -3453,6 +3453,8 @@ export function GameTable({
       <RevealedEncounterModal
         alert={state.lastRevealedEncounter}
         catalog={catalog}
+        players={players}
+        controlledPlayerId={controlledPlayer.id}
         alreadyDeployedNemesis={
           state.lastRevealedEncounter
             ? Boolean(
@@ -3468,6 +3470,15 @@ export function GameTable({
         }
         onTriggerQuickstrike={(pid, minionUid) =>
           onDispatch({ type: "ACTIVATE_MINION", ownerPlayerId: pid, cardUid: minionUid })
+        }
+        onTriggerVillainAttack={(pid) =>
+          onDispatch({ type: "VILLAIN_ACTIVATE", targetPlayerId: pid, forceKind: "attack" })
+        }
+        onTriggerVillainScheme={(pid) =>
+          onDispatch({ type: "VILLAIN_ACTIVATE", targetPlayerId: pid, forceKind: "scheme" })
+        }
+        onCancelWithInterrupt={(payload) =>
+          onDispatch({ type: "CANCEL_REVEALED_ENCOUNTER", ...payload })
         }
       />
 
