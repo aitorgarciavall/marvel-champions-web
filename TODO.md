@@ -27,8 +27,8 @@ Llistat viu de funcionalitats, regles del joc i millores. Revisa les propostes d
 
 ---
 
-## Desplegament pendent
-- [ ] **7. Publicar a Vercel** (repositori ja publicat a GitHub `aitorgarciavall/marvel-champions-web` — només cal importar-lo a `vercel.com/new` en 2 clics).
+## Desplegament
+- [x] **7. Publicar a Vercel:** Projecte **`marvel-champions-web`** desplegat en producció a https://vercel-marvel-champions-web.vercel.app (i sincronitzat amb GitHub `aitorgarciavall/marvel-champions-web`).
 
 ---
 
