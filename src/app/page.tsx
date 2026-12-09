@@ -39,6 +39,7 @@ import { DeckBuilder } from "@/components/DeckBuilder";
 import { GameLobby } from "@/components/GameLobby";
 import { GameTable } from "@/components/GameTable";
 import { TutorialModal } from "@/components/TutorialModal";
+import { APP_VERSION } from "@/lib/version";
 
 type ViewMode = "home" | "browser" | "deckbuilder" | "room";
 
@@ -503,9 +504,12 @@ export default function HomePage() {
       <div className="space-y-8">
         {/* Hero Banner — Comic Book Cover Masthead */}
         <div className="text-center space-y-4 max-w-3xl mx-auto">
-          <div className="comic-caption-box inline-flex items-center gap-2 px-4 py-1 text-xs font-black uppercase tracking-wider">
+          <div className="comic-caption-box inline-flex items-center gap-2 px-4 py-1 text-xs font-black uppercase tracking-wider flex-wrap justify-center">
             <Sparkles className="w-3.5 h-3.5 text-red-600" />
-            EDICIÓ CÒMIC · {cards.length.toLocaleString("ca-ES")} CARTES · {catalog.heroes.length} HEROIS ·{" "}
+            <span className="px-1.5 py-0.5 bg-black text-[#ffde00] rounded font-mono text-[11px] tracking-normal">
+              v{APP_VERSION}
+            </span>
+            · EDICIÓ CÒMIC · {cards.length.toLocaleString("ca-ES")} CARTES · {catalog.heroes.length} HEROIS ·{" "}
             {catalog.villains.length} VILANS
           </div>
           <h1 className="comic-title-huge text-5xl sm:text-7xl font-normal tracking-wider text-white leading-none pt-1">
@@ -694,6 +698,9 @@ export default function HomePage() {
       </div>
 
       <footer className="mt-12 pt-6 border-t border-slate-800/80 text-center text-xs text-slate-500">
+        <span className="inline-block mr-2 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono font-bold text-[#ffde00]">
+          v{APP_VERSION}
+        </span>
         Projecte fan no oficial per jugar a Marvel Champions: The Card Game. Dades i imatges obtingudes de{" "}
         <a
           href="https://marvelcdb.com"
