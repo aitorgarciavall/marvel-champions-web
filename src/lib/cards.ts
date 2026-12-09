@@ -2006,3 +2006,108 @@ export function getAllyEntersPlayAutoEffect(
 
   return null;
 }
+
+export interface EventReadyHeroInfo {
+  readiesHero: boolean;
+  readiesWeaponUpgrades?: boolean;
+  healSelf?: number;
+  removeMainThreat?: number;
+  bonusDraw?: number;
+  requiresPhysicalResource?: boolean;
+  note?: string;
+}
+
+/**
+ * Detects event cards that ready your hero/identity when played
+ * (One-Two Punch, Always Be Running, Unstoppable Force, Ever Vigilant, Run and Gun,
+ * What Doesn't Kill Me, Limitless Stamina, Shadowcat Surprise, Stepping Disc, Army of One,
+ * Daring Escape, "Fight Me, Coward!", Breakthrough, Son of Zeus, etc.).
+ */
+export function getEventReadyHeroInfo(
+  card?: CardData,
+  paidResources?: { energy: number; physical: number; mental: number; wild: number }
+): EventReadyHeroInfo | null {
+  if (!card || card.type_code !== "event") return null;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  if (!en) return null;
+
+  // Exclude conditional interrupts ("If you take no damage... ready your hero", "If this attack defeats...")
+  if (/\bInterrupt\b/i.test(en) && !/\bAction\b/i.test(en)) return null;
+  if (/if you take no damage|if this attack defeats|if that attack still deals/i.test(en)) return null;
+  // Exclude choice-only ready events ("Choose: ... Ready your hero")
+  if (/choose:\s*•/i.test(en)) return null;
+
+  const readyMatch = en.match(
+    /\bready (?:your hero|your identity|she-hulk|hulk|quicksilver|venom|hercules|iron man|spider-man|captain america|ms\. marvel|black panther|thor|wolverine|storm|colossus|gamora|drax|ghost-spider|a friendly character)\b/i
+  );
+  if (!readyMatch) return null;
+
+  const hasRes = (r: "energy" | "physical" | "mental") =>
+    Boolean(paidResources && (paidResources[r] > 0 || paidResources.wild > 0));
+
+  // Double Life: only readies if paid with [physical]
+  if (/if you paid for this card using a \[physical\] resource,\s*ready your identity/i.test(en)) {
+    if (!hasRes("physical")) return null;
+  }
+
+  const readiesWeaponUpgrades = /ready [^.]*and each \[\[weapon\]\] upgrade/i.test(en);
+  const healMatch = en.match(/heal (\d+) damage from your hero/i);
+  const mainThwMatch = en.match(/remove (\d+) threat from the main scheme/i);
+
+  let bonusDraw = 0;
+  if (/ready your hero and draw 1 card|ready a friendly character\.\s*draw 1 card/i.test(en)) {
+    bonusDraw = 1;
+  } else if (/if you paid for this card using (?:a |only )?\[physical\] resources?,\s*draw 1 card/i.test(en)) {
+    if (hasRes("physical")) bonusDraw = 1;
+  }
+
+  return {
+    readiesHero: true,
+    readiesWeaponUpgrades: readiesWeaponUpgrades || undefined,
+    healSelf: healMatch ? parseInt(healMatch[1], 10) : undefined,
+    removeMainThreat: mainThwMatch ? parseInt(mainThwMatch[1], 10) : undefined,
+    bonusDraw: bonusDraw || undefined,
+  };
+}
+
+export interface CardReadyHeroAbility {
+  requiresExhaust: boolean;
+  discardsSelf: boolean;
+  selfDamage: number;
+  healSelf: number;
+  formOnly?: "hero" | "alter_ego";
+}
+
+/**
+ * Detects in-play upgrades/supports with an active Action to ready your hero/identity
+ * (Arc Reactor, Host Spider, Storm's Cape, Techno-Organic Wings, Propulsion Gauntlet, Adrenal Stims, Stand Alone).
+ */
+export function getCardReadyHeroAbility(card?: CardData): CardReadyHeroAbility | null {
+  if (!card || !["upgrade", "support"].includes(card.type_code)) return null;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  if (!en) return null;
+
+  // Exclude passive/triggered-only discards (Indomitable, Ready to Rumble, Battle Fury, Justice Served, Anticipation)
+  if (!/\b(?:Hero )?Action\b/i.test(en)) return null;
+  // Exclude spend-resource actions (Tenacity, Stick-To-Itiveness, Ferocious Attack)
+  if (/spend (?:a|\d+) /i.test(en)) return null;
+
+  const hasReady =
+    /\bready (?:your hero|your identity|iron man|sp\/\/dr suit|storm|angel|hercules)\b/i.test(en);
+  if (!hasReady) return null;
+
+  const requiresExhaust = /\bexhaust\b/i.test(en);
+  const discardsSelf = /\bdiscard this card\b/i.test(en) && !requiresExhaust;
+  if (!requiresExhaust && !discardsSelf) return null;
+
+  const selfDmgMatch = en.match(/take (\d+) (?:indirect )?damage/i);
+  const healMatch = en.match(/heal (\d+) damage/i);
+
+  return {
+    requiresExhaust,
+    discardsSelf,
+    selfDamage: selfDmgMatch ? parseInt(selfDmgMatch[1], 10) : 0,
+    healSelf: healMatch ? parseInt(healMatch[1], 10) : 0,
+    formOnly: /Hero Action/i.test(en) ? "hero" : undefined,
+  };
+}

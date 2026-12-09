@@ -69,6 +69,7 @@ import {
   getCardDrawAbility,
   getCardHealAbility,
   getCardImageUrl,
+  getCardReadyHeroAbility,
   getCardResourceAbility,
   getCardResources,
   getCardStatModifiers,
@@ -3023,6 +3024,7 @@ export function GameTable({
                             const cDraw = getCardDrawAbility(info);
                             const cHeal = getCardHealAbility(info);
                             const cAoe = getPlayerAoeDamageInfo(info);
+                            const cReady = getCardReadyHeroAbility(info);
                             const attachTargetKind = getUpgradeAttachmentTargetKind(info);
                             const modBadges: string[] = [];
                             if (cMods.thwart) modBadges.push(`${cMods.thwart > 0 ? "+" : ""}${cMods.thwart} INT`);
@@ -3210,8 +3212,8 @@ export function GameTable({
                                   </div>
                                 )}
 
-                                {/* Automatic 1-Click Resource / Cost / Draw / Heal / AoE Buttons */}
-                                {editable && (cRes || cCost || cDraw || cHeal || cAoe) && (
+                                {/* Automatic 1-Click Resource / Cost / Draw / Heal / AoE / Ready Buttons */}
+                                {editable && (cRes || cCost || cDraw || cHeal || cAoe || cReady) && (
                                   <div className="flex items-center justify-center gap-1 flex-wrap max-w-[116px]">
                                     {cRes && (() => {
                                       const iconMap = {
@@ -3457,6 +3459,32 @@ export function GameTable({
                                           title={`Fer ${cAoe.amount} dany al Vilà i sequaços d'un jugador`}
                                         >
                                           💥 AoE {cAoe.amount}{needsPick ? " 👤" : ""}
+                                        </button>
+                                      );
+                                    })()}
+                                    {cReady && (() => {
+                                      const wrongForm = cReady.formOnly === "hero" && player.isAlterEgo;
+                                      const disabled = Boolean(
+                                        (cReady.requiresExhaust && pc.exhausted) || wrongForm
+                                      );
+                                      return (
+                                        <button
+                                          disabled={disabled}
+                                          onClick={() =>
+                                            onDispatch({
+                                              type: "USE_READY_ABILITY",
+                                              playerId: player.id,
+                                              cardUid: pc.uid,
+                                            })
+                                          }
+                                          className="px-1.5 py-0.5 rounded bg-yellow-500/30 hover:bg-yellow-500/55 disabled:opacity-35 disabled:cursor-not-allowed border border-yellow-400/60 text-[9px] font-black text-yellow-100 cursor-pointer"
+                                          title={
+                                            wrongForm
+                                              ? "Requereix forma d'Heroi"
+                                              : `Preparar la teva identitat amb ${info?.name}`
+                                          }
+                                        >
+                                          ⚡ Preparar
                                         </button>
                                       );
                                     })()}

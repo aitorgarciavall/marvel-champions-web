@@ -29,6 +29,7 @@ import {
   getCardCostReductionAbility,
   getCardDrawAbility,
   getCardHealAbility,
+  getCardReadyHeroAbility,
   getCardResourceAbility,
   getCardResources,
   getCardStatModifiers,
@@ -38,6 +39,7 @@ import {
   getEventCostReductionInfo,
   getEventFormRestriction,
   getEventHealInfo,
+  getEventReadyHeroInfo,
   getFormChangeResponseEffect,
   getHazardIconCount,
   getHinderAmount,
@@ -625,6 +627,11 @@ export type GameAction =
       playerId: string;
       cardUid: string;
       targetPlayerId: string;
+    }
+  | {
+      type: "USE_READY_ABILITY";
+      playerId: string;
+      cardUid: string;
     }
   | {
       type: "RESOLVE_FRIENDLY_TARGET";
@@ -1306,6 +1313,24 @@ function dealDamageToTarget(
         }
       }
 
+      // Battle Fury (06018): after defeating a minion, discard Battle Fury -> ready hero!
+      if (nextP.identityExhausted) {
+        const battleFury = nextP.playArea.find(
+          (c) => (catalog.byCode.get(c.code)?.real_name || "").toLowerCase() === "battle fury"
+        );
+        if (battleFury) {
+          defeatOpts.push({
+            id: uid("opt"),
+            label: "⚡ Furia de combate: Descartar → Preparar l'Heroi (recorda -1 PV)",
+            cardCode: battleFury.code,
+            cardUid: battleFury.uid,
+            playerId: nextP.id,
+            source: "playArea",
+            effect: "ready_hero",
+          });
+        }
+      }
+
       return nextP;
     });
 
@@ -1491,6 +1516,24 @@ function removeThreatFromTarget(
             playerId: nextP.id,
             source: "playArea",
             effect: "exhaust_and_draw",
+          });
+        }
+      }
+
+      // Justice Served (22014): after removing last threat from a scheme, discard -> ready hero!
+      if (nextP.identityExhausted) {
+        const justiceServed = nextP.playArea.find(
+          (c) => (catalog.byCode.get(c.code)?.real_name || "").toLowerCase() === "justice served"
+        );
+        if (justiceServed) {
+          ssOpts.push({
+            id: uid("opt"),
+            label: "⚡ Se ha hecho justicia: Descartar → Preparar l'Heroi",
+            cardCode: justiceServed.code,
+            cardUid: justiceServed.uid,
+            playerId: nextP.id,
+            source: "playArea",
+            effect: "ready_hero",
           });
         }
       }
@@ -2341,25 +2384,41 @@ export function applyGameAction(
             ];
           }
         } else {
+          const flipOpts: GamePromptOption[] = [];
           const persev = p.hand.find(
             (c) => (catalog.byCode.get(c.code)?.real_name || "").toLowerCase() === "perseverance"
           );
           if (persev) {
+            flipOpts.push({
+              id: uid("opt"),
+              label: "🛡️ Guanyar estat DUR (Perseverancia)",
+              cardCode: persev.code,
+              cardUid: persev.uid,
+              playerId: p.id,
+              effect: "tough_hero",
+            });
+          }
+          const readyToRumble = p.playArea.find(
+            (c) => (catalog.byCode.get(c.code)?.real_name || "").toLowerCase() === "ready to rumble"
+          );
+          if (readyToRumble && p.identityExhausted) {
+            flipOpts.push({
+              id: uid("opt"),
+              label: "⚡ En pie de guerra: Descartar → Preparar l'Heroi",
+              cardCode: readyToRumble.code,
+              cardUid: readyToRumble.uid,
+              playerId: p.id,
+              source: "playArea",
+              effect: "ready_hero",
+            });
+          }
+          if (flipOpts.length > 0) {
             flipPrompt = {
               id: uid("pr"),
               title: "Canvi a forma d'Heroi",
-              subtitle: "Tens «Perseverancia» a la mà: pots guanyar una carta d'estat DUR!",
+              subtitle: "Tens respostes disponibles en canviar de forma:",
               tone: "flip",
-              options: [
-                {
-                  id: uid("opt"),
-                  label: "🛡️ Guanyar estat DUR (Perseverancia)",
-                  cardCode: persev.code,
-                  cardUid: persev.uid,
-                  playerId: p.id,
-                  effect: "tough_hero",
-                },
-              ],
+              options: flipOpts,
             };
           }
         }
@@ -3161,6 +3220,70 @@ export function applyGameAction(
               },
             };
           }
+        }
+      }
+
+      // Automatic resolution for Ready-Hero events (One-Two Punch, Always Be Running, Unstoppable Force, Ever Vigilant, Run and Gun, What Doesn't Kill Me, Limitless Stamina, Shadowcat Surprise...)
+      if (isEvent) {
+        const readyInfo = getEventReadyHeroInfo(targetInfo, paidRes);
+        if (readyInfo?.readiesHero) {
+          const extras: string[] = [];
+          let nextPlayers = afterPlayState.players.map((p) => {
+            if (p.id !== player.id) return p;
+            const nextHp = readyInfo.healSelf
+              ? Math.min(p.maxHp, p.hp + readyInfo.healSelf)
+              : p.hp;
+            if (readyInfo.healSelf) extras.push(`+${readyInfo.healSelf} PV`);
+            const nextPlayArea = p.playArea.map((c) => {
+              const ci = catalog.byCode.get(c.code);
+              const rn = (ci?.real_name || "").toLowerCase();
+              const isFriction = rn === "friction resistance";
+              const isWeapon =
+                readyInfo.readiesWeaponUpgrades &&
+                ci?.type_code === "upgrade" &&
+                /\bweapon\b/i.test(`${ci.real_traits ?? ""} ${ci.traits ?? ""}`);
+              if (c.exhausted && (isFriction || isWeapon)) {
+                return { ...c, exhausted: false };
+              }
+              return c;
+            });
+            return {
+              ...p,
+              identityExhausted: false,
+              hp: nextHp,
+              playArea: nextPlayArea,
+            };
+          });
+
+          let readyLog = pushLog(
+            afterPlayState.log,
+            targetInfo.name,
+            `⚡ prepara ${catalog.byCode.get(getActiveIdentityCode(player))?.name ?? player.name}${
+              readyInfo.readiesWeaponUpgrades ? " i totes les seves millores d'Arma" : ""
+            }${extras.length > 0 ? ` (${extras.join(", ")})` : ""}!`
+          );
+          let readyVillain = afterPlayState.villain;
+
+          if (readyInfo.bonusDraw) {
+            const pNow = nextPlayers.find((p) => p.id === player.id);
+            if (pNow) {
+              const dr = drawFromPlayerDeck(pNow, readyInfo.bonusDraw, readyLog, readyVillain);
+              nextPlayers = nextPlayers.map((p) => (p.id === player.id ? dr.player : p));
+              readyVillain = dr.villain;
+              readyLog = pushLog(
+                dr.log,
+                targetInfo.name,
+                `🃏 ${player.name} roba ${readyInfo.bonusDraw} carta!`
+              );
+            }
+          }
+
+          afterPlayState = {
+            ...afterPlayState,
+            players: nextPlayers,
+            villain: readyVillain,
+            log: readyLog,
+          };
         }
       }
 
@@ -7500,6 +7623,67 @@ export function applyGameAction(
         catalog,
         allCards
       );
+    }
+
+    case "USE_READY_ABILITY": {
+      const player = state.players.find((p) => p.id === action.playerId);
+      const cardInst = player?.playArea.find((c) => c.uid === action.cardUid);
+      if (!player || !cardInst) return state;
+      const cardInfo = catalog.byCode.get(cardInst.code);
+      const ability = getCardReadyHeroAbility(cardInfo);
+      if (!cardInfo || !ability) return state;
+
+      if (ability.formOnly === "hero" && player.isAlterEgo) return state;
+      if (ability.requiresExhaust && cardInst.exhausted) return state;
+
+      const idName = catalog.byCode.get(getActiveIdentityCode(player))?.name ?? player.name;
+      const players = state.players.map((p) => {
+        if (p.id !== player.id) return p;
+        let nextPlay = p.playArea;
+        let nextDiscard = p.discard;
+        if (ability.discardsSelf) {
+          nextPlay = p.playArea.filter((c) => c.uid !== cardInst.uid);
+          nextDiscard = [{ ...cardInst, exhausted: false }, ...p.discard];
+        } else if (ability.requiresExhaust) {
+          nextPlay = p.playArea.map((c) =>
+            c.uid === cardInst.uid ? { ...c, exhausted: true } : c
+          );
+        }
+        // Friction Resistance auto-readies whenever hero readies!
+        nextPlay = nextPlay.map((c) =>
+          c.exhausted &&
+          (catalog.byCode.get(c.code)?.real_name || "").toLowerCase() === "friction resistance"
+            ? { ...c, exhausted: false }
+            : c
+        );
+        const nextHp = Math.min(
+          p.maxHp,
+          Math.max(0, p.hp - ability.selfDamage + ability.healSelf)
+        );
+        return {
+          ...p,
+          identityExhausted: false,
+          hp: nextHp,
+          playArea: nextPlay,
+          discard: nextDiscard,
+        };
+      });
+
+      const nextState: GameState = {
+        ...state,
+        players,
+        log: pushLog(
+          state.log,
+          player.name,
+          `usa "${cardInfo.name}" → ⚡ prepara ${idName}${
+            ability.healSelf > 0 ? ` (+${ability.healSelf} PV)` : ""
+          }${ability.selfDamage > 0 ? ` (-${ability.selfDamage} PV)` : ""}${
+            ability.discardsSelf ? " (descartada)" : ""
+          }!`
+        ),
+        updatedAt: now,
+      };
+      return evaluateGameOutcome(nextState, catalog);
     }
 
     case "CANCEL_FRIENDLY_TARGET": {
