@@ -252,9 +252,11 @@ export interface GamePromptOption {
     | "discard_card"
     | "exhaust_and_draw"
     | "exhaust_and_thwart_1"
+    | "grant_discount"
     | "info_only";
   source?: "hand" | "playArea" | "identity";
   cost?: number;
+  amount?: number;
 }
 
 export interface GamePromptAlert {

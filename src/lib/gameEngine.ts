@@ -31,6 +31,7 @@ import {
   getDamagePreventionInfo,
   getEncounterTriggeredActivation,
   getEventAutoEffect,
+  getEventCostReductionInfo,
   getEventFormRestriction,
   getHazardIconCount,
   getHinderAmount,
@@ -588,12 +589,14 @@ export type GameAction =
       playerId: string;
       source: "identity" | "playArea";
       cardUid?: string;
+      targetPlayerId?: string;
     }
   | {
       type: "USE_COST_REDUCTION";
       playerId: string;
       source: "identity" | "playArea";
       cardUid?: string;
+      targetPlayerId?: string;
     }
   | { type: "TOGGLE_EXHAUST_IDENTITY"; playerId: string }
   | { type: "ADJUST_PLAYER_HP"; playerId: string; delta: number }
@@ -2849,6 +2852,46 @@ export function applyGameAction(
         updatedAt: now,
       };
 
+      // Automatic resolution for cost-reduction events ("Welcome Aboard", Sure Gamble...)
+      if (isEvent) {
+        const evCost = getEventCostReductionInfo(targetInfo);
+        if (evCost) {
+          if (afterPlayState.players.length === 1) {
+            afterPlayState = {
+              ...afterPlayState,
+              players: afterPlayState.players.map((p) =>
+                p.id === player.id
+                  ? { ...p, nextCardCostDiscount: (p.nextCardCostDiscount ?? 0) + evCost.amount }
+                  : p
+              ),
+              log: pushLog(
+                afterPlayState.log,
+                player.name,
+                `🏷️ "${targetInfo.name}" → -${evCost.amount} cost (${evCost.hint}) aplicat!`
+              ),
+            };
+          } else {
+            afterPlayState = {
+              ...afterPlayState,
+              pendingPrompt: {
+                id: uid("pr"),
+                title: `🏷️ ${targetInfo.name} (-${evCost.amount} Cost)`,
+                subtitle: `Tria quin jugador rep -${evCost.amount} al cost de la següent carta (${evCost.hint}):`,
+                tone: "resource",
+                options: afterPlayState.players.map((p) => ({
+                  id: uid("opt"),
+                  label: `👤 ${p.name} (-${evCost.amount} Cost)`,
+                  cardCode: targetInfo.code,
+                  playerId: p.id,
+                  effect: "grant_discount",
+                  amount: evCost.amount,
+                })),
+              },
+            };
+          }
+        }
+      }
+
       // Automatic resolution for targeted Attack / Thwart Events (e.g. Swinging Web Kick 8 dmg, Uppercut, For Justice!...)
       if (isEvent && afterPlayState.villain) {
         const evEff = getEventAutoEffect(targetInfo, paidRes);
@@ -4987,6 +5030,23 @@ export function applyGameAction(
       const baseCleared: GameState = { ...state, pendingPrompt: null, updatedAt: now };
       if (opt.effect === "info_only") return baseCleared;
 
+      if (opt.effect === "grant_discount") {
+        const amt = opt.amount ?? 1;
+        return {
+          ...baseCleared,
+          players: baseCleared.players.map((p) =>
+            p.id === player.id
+              ? { ...p, nextCardCostDiscount: (p.nextCardCostDiscount ?? 0) + amt }
+              : p
+          ),
+          log: pushLog(
+            baseCleared.log,
+            player.name,
+            `🏷️ rep -${amt} cost a la següent carta (${opt.label})!`
+          ),
+        };
+      }
+
       if (opt.effect === "draw_1" || opt.effect === "draw_3") {
         const cnt = opt.effect === "draw_3" ? 3 : 1;
         const res = drawFromPlayerDeck(player, cnt, baseCleared.log, baseCleared.villain);
@@ -6499,72 +6559,87 @@ export function applyGameAction(
         genDesc = iconMap[ability.resource].repeat(ability.amount);
       }
 
+      const recipient =
+        ability.canTargetAnyPlayer && action.targetPlayerId
+          ? state.players.find((p) => p.id === action.targetPlayerId) ?? player
+          : player;
+
       let discardedEmptyNote = "";
       const players = state.players.map((p) => {
-        if (p.id !== player.id) return p;
-        const curPool = p.resourcePool ?? emptyResourcePool();
-        const nextPool: ResourcePool = {
-          energy: curPool.energy + addedPool.energy,
-          physical: curPool.physical + addedPool.physical,
-          mental: curPool.mental + addedPool.mental,
-          wild: curPool.wild + addedPool.wild,
-        };
-        const nextHp =
-          ability.selfDamage > 0 ? Math.max(0, p.hp - ability.selfDamage) : p.hp;
+        let nextP = p;
 
-        if (action.source === "identity") {
-          return {
-            ...p,
-            hp: nextHp,
-            identityExhausted: ability.requiresExhaust ? true : p.identityExhausted,
-            identityAbilityUsedThisRound: ability.oncePerRound
-              ? true
-              : p.identityAbilityUsedThisRound,
-            resourcePool: nextPool,
-          };
-        }
+        // 1. Owner pays exhaust / uses / self-damage / discard
+        if (p.id === player.id) {
+          const nextHp =
+            ability.selfDamage > 0 ? Math.max(0, p.hp - ability.selfDamage) : p.hp;
 
-        // Play area card
-        let nextPlayArea = p.playArea;
-        let nextDiscard = p.discard;
-        if (playCardInst) {
-          if (ability.discardsSelf) {
-            nextPlayArea = p.playArea.filter((c) => c.uid !== playCardInst!.uid);
-            nextDiscard = [{ ...playCardInst, exhausted: false }, ...p.discard];
-            discardedEmptyNote = " (descartada)";
-          } else {
-            const nextCounters = ability.consumesUse
-              ? Math.max(0, playCardInst.counters - 1)
-              : playCardInst.counters;
-            if (ability.consumesUse && nextCounters === 0 && !isPermanentCard(cardInfo)) {
+          if (action.source === "identity") {
+            nextP = {
+              ...nextP,
+              hp: nextHp,
+              identityExhausted: ability.requiresExhaust ? true : p.identityExhausted,
+              identityAbilityUsedThisRound: ability.oncePerRound
+                ? true
+                : p.identityAbilityUsedThisRound,
+            };
+          } else if (playCardInst) {
+            let nextPlayArea = p.playArea;
+            let nextDiscard = p.discard;
+            if (ability.discardsSelf) {
               nextPlayArea = p.playArea.filter((c) => c.uid !== playCardInst!.uid);
-              nextDiscard = [
-                { ...playCardInst, exhausted: false, counters: 0 },
-                ...p.discard,
-              ];
-              discardedEmptyNote = " (últim ús → descartada)";
+              nextDiscard = [{ ...playCardInst, exhausted: false }, ...p.discard];
+              discardedEmptyNote = " (descartada)";
             } else {
-              nextPlayArea = p.playArea.map((c) =>
-                c.uid === playCardInst!.uid
-                  ? {
-                      ...c,
-                      exhausted: ability.requiresExhaust ? true : c.exhausted,
-                      counters: nextCounters,
-                    }
-                  : c
-              );
+              const nextCounters = ability.consumesUse
+                ? Math.max(0, playCardInst.counters - 1)
+                : playCardInst.counters;
+              if (ability.consumesUse && nextCounters === 0 && !isPermanentCard(cardInfo)) {
+                nextPlayArea = p.playArea.filter((c) => c.uid !== playCardInst!.uid);
+                nextDiscard = [
+                  { ...playCardInst, exhausted: false, counters: 0 },
+                  ...p.discard,
+                ];
+                discardedEmptyNote = " (últim ús → descartada)";
+              } else {
+                nextPlayArea = p.playArea.map((c) =>
+                  c.uid === playCardInst!.uid
+                    ? {
+                        ...c,
+                        exhausted: ability.requiresExhaust ? true : c.exhausted,
+                        counters: nextCounters,
+                      }
+                    : c
+                );
+              }
             }
+            nextP = {
+              ...nextP,
+              hp: nextHp,
+              playArea: nextPlayArea,
+              discard: nextDiscard,
+            };
           }
         }
 
-        return {
-          ...p,
-          hp: nextHp,
-          playArea: nextPlayArea,
-          discard: nextDiscard,
-          resourcePool: nextPool,
-        };
+        // 2. Recipient receives generated resources into their pool
+        if (p.id === recipient.id) {
+          const curPool = nextP.resourcePool ?? emptyResourcePool();
+          nextP = {
+            ...nextP,
+            resourcePool: {
+              energy: curPool.energy + addedPool.energy,
+              physical: curPool.physical + addedPool.physical,
+              mental: curPool.mental + addedPool.mental,
+              wild: curPool.wild + addedPool.wild,
+            },
+          };
+        }
+
+        return nextP;
       });
+
+      const recipientNote =
+        recipient.id !== player.id ? ` per a ${recipient.name}` : " a la reserva";
 
       const nextState: GameState = {
         ...state,
@@ -6572,7 +6647,7 @@ export function applyGameAction(
         log: pushLog(
           state.log,
           player.name,
-          `usa "${cardInfo.name}" → genera ${genDesc} a la reserva${
+          `usa "${cardInfo.name}" → genera ${genDesc}${recipientNote}${
             ability.selfDamage > 0 ? ` (-${ability.selfDamage} PV)` : ""
           }${ability.restrictionHint ? ` [${ability.restrictionHint}]` : ""}${discardedEmptyNote}.`
         ),
@@ -6653,38 +6728,59 @@ export function applyGameAction(
         };
       }
 
+      const recipient =
+        ability.canTargetAnyPlayer && action.targetPlayerId
+          ? state.players.find((p) => p.id === action.targetPlayerId) ?? player
+          : player;
+
       const players = state.players.map((p) => {
-        if (p.id !== player.id) return p;
-        const nextDiscount = (p.nextCardCostDiscount ?? 0) + ability.amount;
-        if (action.source === "identity") {
-          return {
-            ...p,
-            identityExhausted: ability.requiresExhaust ? true : p.identityExhausted,
-            identityAbilityUsedThisRound: ability.oncePerRound
-              ? true
-              : p.identityAbilityUsedThisRound,
-            nextCardCostDiscount: nextDiscount,
-          };
-        }
-        let nextPlayArea = p.playArea;
-        let nextDiscard = p.discard;
-        if (playCardInst) {
-          if (ability.discardsSelf) {
-            nextPlayArea = p.playArea.filter((c) => c.uid !== playCardInst!.uid);
-            nextDiscard = [{ ...playCardInst, exhausted: false }, ...p.discard];
-          } else if (ability.requiresExhaust) {
-            nextPlayArea = p.playArea.map((c) =>
-              c.uid === playCardInst!.uid ? { ...c, exhausted: true } : c
-            );
+        let nextP = p;
+
+        // 1. Owner pays exhaust / discard / once-per-round
+        if (p.id === player.id) {
+          if (action.source === "identity") {
+            nextP = {
+              ...nextP,
+              identityExhausted: ability.requiresExhaust ? true : p.identityExhausted,
+              identityAbilityUsedThisRound: ability.oncePerRound
+                ? true
+                : p.identityAbilityUsedThisRound,
+            };
+          } else if (playCardInst) {
+            let nextPlayArea = p.playArea;
+            let nextDiscard = p.discard;
+            if (ability.discardsSelf) {
+              nextPlayArea = p.playArea.filter((c) => c.uid !== playCardInst!.uid);
+              nextDiscard = [{ ...playCardInst, exhausted: false }, ...p.discard];
+            } else if (ability.requiresExhaust) {
+              nextPlayArea = p.playArea.map((c) =>
+                c.uid === playCardInst!.uid ? { ...c, exhausted: true } : c
+              );
+            }
+            nextP = {
+              ...nextP,
+              playArea: nextPlayArea,
+              discard: nextDiscard,
+            };
           }
         }
-        return {
-          ...p,
-          playArea: nextPlayArea,
-          discard: nextDiscard,
-          nextCardCostDiscount: nextDiscount,
-        };
+
+        // 2. Recipient receives cost reduction
+        if (p.id === recipient.id) {
+          nextP = {
+            ...nextP,
+            nextCardCostDiscount: (nextP.nextCardCostDiscount ?? 0) + ability.amount,
+          };
+        }
+
+        return nextP;
       });
+
+      const costText = ability.reducesToZero ? "cost 0" : `-${ability.amount} cost`;
+      const recipientText =
+        recipient.id !== player.id
+          ? `dona ${costText} a la següent carta de ${recipient.name}`
+          : `${costText} a la següent carta`;
 
       return {
         ...state,
@@ -6692,7 +6788,7 @@ export function applyGameAction(
         log: pushLog(
           state.log,
           player.name,
-          `usa "${cardInfo.name}" → -${ability.amount} cost a la següent carta (${ability.hint ?? "descompte actiu"})!`
+          `usa "${cardInfo.name}" → ${recipientText} (${ability.hint ?? "descompte actiu"})!`
         ),
         updatedAt: now,
       };

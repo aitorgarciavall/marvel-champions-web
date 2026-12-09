@@ -173,6 +173,15 @@ export function GameTable({
     | null
   >(null);
   const [hoveredTargetKey, setHoveredTargetKey] = useState<string | null>(null);
+  const [pendingPlayerChoice, setPendingPlayerChoice] = useState<{
+    kind: "cost" | "resource";
+    ownerPlayerId: string;
+    source: "identity" | "playArea";
+    cardUid?: string;
+    cardName: string;
+    effectLabel: string;
+    traitHint?: string;
+  } | null>(null);
   const [practiceProgress, setPracticeProgress] = useState<PracticeProgress>({
     flippedToHero: false,
     playedOrSpentCard: false,
@@ -753,6 +762,78 @@ export function GameTable({
               }
               onDismiss={() => onDispatch({ type: "DISMISS_PROMPT" })}
             />
+          )}
+
+          {/* MULTIPLAYER RECIPIENT SELECTOR (Helicarrier, Recruitment Drive, Avengers Tower, Steve Rogers, Milano, X-Jet...) */}
+          {pendingPlayerChoice && players.length > 1 && (
+            <div className="sticky top-0 z-20 rounded-2xl border-2 border-sky-400 bg-sky-950/95 p-3.5 shadow-2xl backdrop-blur-md space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-black text-white">
+                  {pendingPlayerChoice.kind === "cost" ? "🏷️" : "⚡"}{" "}
+                  {pendingPlayerChoice.cardName} ({pendingPlayerChoice.effectLabel}) — Tria el jugador destinatari:
+                </span>
+                <button
+                  onClick={() => setPendingPlayerChoice(null)}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-800 text-xs font-bold text-slate-200 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" /> Cancel·lar
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {players.map((tp) => {
+                  const tpCard = catalog.byCode.get(
+                    tp.isAlterEgo ? tp.alterEgoCode : tp.heroCode
+                  );
+                  const tpTraits = `${tpCard?.real_traits ?? ""} ${tpCard?.traits ?? ""}`;
+                  const traitMismatch = Boolean(
+                    pendingPlayerChoice.traitHint &&
+                      !tpTraits
+                        .toLowerCase()
+                        .includes(pendingPlayerChoice.traitHint.toLowerCase())
+                  );
+                  const isOwner = tp.id === pendingPlayerChoice.ownerPlayerId;
+                  return (
+                    <button
+                      key={tp.id}
+                      onClick={() => {
+                        if (pendingPlayerChoice.kind === "cost") {
+                          onDispatch({
+                            type: "USE_COST_REDUCTION",
+                            playerId: pendingPlayerChoice.ownerPlayerId,
+                            source: pendingPlayerChoice.source,
+                            cardUid: pendingPlayerChoice.cardUid,
+                            targetPlayerId: tp.id,
+                          });
+                        } else {
+                          onDispatch({
+                            type: "USE_RESOURCE_ABILITY",
+                            playerId: pendingPlayerChoice.ownerPlayerId,
+                            source: pendingPlayerChoice.source,
+                            cardUid: pendingPlayerChoice.cardUid,
+                            targetPlayerId: tp.id,
+                          });
+                        }
+                        setPendingPlayerChoice(null);
+                      }}
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-black cursor-pointer transition ${
+                        traitMismatch
+                          ? "bg-slate-800/80 hover:bg-slate-700 border-slate-600 text-slate-300"
+                          : "bg-sky-600/85 hover:bg-sky-500 border-sky-300/70 text-white"
+                      }`}
+                      title={
+                        traitMismatch
+                          ? `Atenció: la identitat de ${tp.name} pot no tenir el tret [[${pendingPlayerChoice.traitHint}]]`
+                          : `Aplicar ${pendingPlayerChoice.effectLabel} a ${tp.name}`
+                      }
+                    >
+                      👤 {tp.name} ({tpCard?.name ?? "Heroi"})
+                      {isOwner ? " · Tu" : ""}
+                      {traitMismatch ? ` · ⚠️ sense ${pendingPlayerChoice.traitHint}` : ""}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           )}
 
           {/* TARGET SELECTION BANNER (Basic Attack/Thwart + Targeted Events like Swinging Web Kick!) */}
@@ -1750,6 +1831,14 @@ export function GameTable({
                           {eff.handSize}
                         </span>
                       </span>
+                      {(player.nextCardCostDiscount ?? 0) > 0 && (
+                        <span
+                          className="px-1.5 py-0.5 rounded bg-sky-500/25 border border-sky-400/70 text-[10px] font-black text-sky-100"
+                          title="Reducció de cost activa per a la següent carta d'aquest jugador"
+                        >
+                          🏷️ {(player.nextCardCostDiscount ?? 0) >= 50 ? "Cost 0" : `-${player.nextCardCostDiscount} Cost`}
+                        </span>
+                      )}
                       {player.alterEgoCode === "14001b" &&
                         (isNamedCharacterInPlay(state, "Wanda Maximoff", catalog) ||
                           isNamedCharacterInPlay(state, "Scarlet Witch", catalog)) && (
@@ -2030,22 +2119,38 @@ export function GameTable({
                                 (idCostAbility.oncePerRound && player.identityAbilityUsedThisRound) ||
                                   (idCostAbility.requiresExhaust && player.identityExhausted)
                               );
+                              const needsPick = Boolean(
+                                idCostAbility.canTargetAnyPlayer && players.length > 1
+                              );
+                              const costLbl = idCostAbility.reducesToZero
+                                ? "Cost 0"
+                                : `-${idCostAbility.amount} Cost`;
                               return (
                                 <button
                                   disabled={used}
-                                  onClick={() =>
-                                    onDispatch({
-                                      type: "USE_COST_REDUCTION",
-                                      playerId: player.id,
-                                      source: "identity",
-                                    })
-                                  }
+                                  onClick={() => {
+                                    if (needsPick) {
+                                      setPendingPlayerChoice({
+                                        kind: "cost",
+                                        ownerPlayerId: player.id,
+                                        source: "identity",
+                                        cardName: idCard?.name ?? player.name,
+                                        effectLabel: `${costLbl} (${idCostAbility.hint ?? "següent carta"})`,
+                                      });
+                                    } else {
+                                      onDispatch({
+                                        type: "USE_COST_REDUCTION",
+                                        playerId: player.id,
+                                        source: "identity",
+                                      });
+                                    }
+                                  }}
                                   className="w-full px-2 py-1 rounded-lg bg-sky-500/25 hover:bg-sky-500/45 disabled:opacity-40 disabled:cursor-not-allowed border border-sky-400/60 text-[10px] font-black text-sky-200 cursor-pointer"
-                                  title={`Habilitat de ${idCard?.name}: -${idCostAbility.amount} cost (${idCostAbility.hint ?? "següent carta"})`}
+                                  title={`Habilitat de ${idCard?.name}: ${costLbl} (${idCostAbility.hint ?? "següent carta"})${needsPick ? " — Tria jugador" : ""}`}
                                 >
                                   {used
                                     ? `✓ Descompte usat`
-                                    : `🏷️ -${idCostAbility.amount} Cost (${idCostAbility.hint})`}
+                                    : `🏷️ ${costLbl} (${idCostAbility.hint})${needsPick ? " 👤" : ""}`}
                                 </button>
                               );
                             })()}
@@ -2837,31 +2942,46 @@ export function GameTable({
                                           (cRes.consumesUse && pc.counters <= 0) ||
                                           wrongForm
                                       );
+                                      const needsPick = Boolean(
+                                        cRes.canTargetAnyPlayer && players.length > 1
+                                      );
                                       return (
                                         <button
                                           disabled={disabled}
-                                          onClick={() =>
-                                            onDispatch({
-                                              type: "USE_RESOURCE_ABILITY",
-                                              playerId: player.id,
-                                              source: "playArea",
-                                              cardUid: pc.uid,
-                                            })
-                                          }
+                                          onClick={() => {
+                                            if (needsPick) {
+                                              setPendingPlayerChoice({
+                                                kind: "resource",
+                                                ownerPlayerId: player.id,
+                                                source: "playArea",
+                                                cardUid: pc.uid,
+                                                cardName: info?.name ?? pc.code,
+                                                effectLabel: `+${icon} Recurs`,
+                                                traitHint: cRes.targetTraitRequirement,
+                                              });
+                                            } else {
+                                              onDispatch({
+                                                type: "USE_RESOURCE_ABILITY",
+                                                playerId: player.id,
+                                                source: "playArea",
+                                                cardUid: pc.uid,
+                                              });
+                                            }
+                                          }}
                                           className="px-1.5 py-0.5 rounded bg-amber-500/30 hover:bg-amber-500/55 disabled:opacity-35 disabled:cursor-not-allowed border border-amber-400/60 text-[9px] font-black text-amber-100 cursor-pointer"
                                           title={
                                             wrongForm
                                               ? cRes.formOnly === "hero"
                                                 ? "Requereix forma d'Heroi"
                                                 : "Requereix forma d'Alter-Ego"
-                                              : `Generar ${icon} a la reserva${
+                                              : `Generar ${icon}${needsPick ? " per a qualsevol jugador" : " a la reserva"}${
                                                   cRes.restrictionHint
                                                     ? ` (${cRes.restrictionHint})`
                                                     : ""
                                                 }`
                                           }
                                         >
-                                          +{icon} Rec
+                                          +{icon} Rec{needsPick ? " 👤" : ""}
                                         </button>
                                       );
                                     })()}
@@ -2872,27 +2992,44 @@ export function GameTable({
                                       const disabled = Boolean(
                                         (cCost.requiresExhaust && pc.exhausted) || wrongForm
                                       );
+                                      const needsPick = Boolean(
+                                        cCost.canTargetAnyPlayer && players.length > 1
+                                      );
+                                      const costLbl = cCost.reducesToZero
+                                        ? "Cost 0"
+                                        : `-${cCost.amount} Cost`;
                                       return (
                                         <button
                                           disabled={disabled}
-                                          onClick={() =>
-                                            onDispatch({
-                                              type: "USE_COST_REDUCTION",
-                                              playerId: player.id,
-                                              source: "playArea",
-                                              cardUid: pc.uid,
-                                            })
-                                          }
+                                          onClick={() => {
+                                            if (needsPick) {
+                                              setPendingPlayerChoice({
+                                                kind: "cost",
+                                                ownerPlayerId: player.id,
+                                                source: "playArea",
+                                                cardUid: pc.uid,
+                                                cardName: info?.name ?? pc.code,
+                                                effectLabel: `${costLbl} (${cCost.hint ?? "següent carta"})`,
+                                              });
+                                            } else {
+                                              onDispatch({
+                                                type: "USE_COST_REDUCTION",
+                                                playerId: player.id,
+                                                source: "playArea",
+                                                cardUid: pc.uid,
+                                              });
+                                            }
+                                          }}
                                           className="px-1.5 py-0.5 rounded bg-sky-500/30 hover:bg-sky-500/55 disabled:opacity-35 disabled:cursor-not-allowed border border-sky-400/60 text-[9px] font-black text-sky-100 cursor-pointer"
                                           title={
                                             wrongForm
                                               ? cCost.formOnly === "hero"
                                                 ? "Requereix forma d'Heroi"
                                                 : "Requereix forma d'Alter-Ego"
-                                              : `Reduir cost en -${cCost.amount} (${cCost.hint ?? "següent carta"})`
+                                              : `Reduir cost (${costLbl} · ${cCost.hint ?? "següent carta"})${needsPick ? " — Tria jugador" : ""}`
                                           }
                                         >
-                                          -{cCost.amount} Cost
+                                          {costLbl}{needsPick ? " 👤" : ""}
                                         </button>
                                       );
                                     })()}
@@ -3170,9 +3307,10 @@ export function GameTable({
                 (pCost.formOnly === "alter_ego" && !controlledPlayer.isAlterEgo);
               const disabled = Boolean((pCost.requiresExhaust && pc.exhausted) || wrongForm);
               if (!disabled) {
+                const cLbl = pCost.reducesToZero ? "Cost 0" : `-${pCost.amount} Cost`;
                 readyPaymentHelpers.push({
                   id: `cost_${pc.uid}`,
-                  label: `${pInfo?.name ?? pc.code} -${pCost.amount} Cost`,
+                  label: `${pInfo?.name ?? pc.code} ${cLbl}`,
                   title: `Reduir cost amb ${pInfo?.name} (${pCost.hint ?? "següent carta"})`,
                   kind: "cost",
                   onTrigger: () =>
@@ -3181,8 +3319,102 @@ export function GameTable({
                       playerId: controlledPlayer.id,
                       source: "playArea",
                       cardUid: pc.uid,
+                      targetPlayerId: controlledPlayer.id,
                     }),
                 });
+              }
+            }
+          }
+
+          // Also surface teammates' multi-player cost/resource helpers (e.g. another player's Helicarrier, Milano, X-Jet, Steve Rogers!)
+          if (players.length > 1) {
+            for (const otherP of players) {
+              if (otherP.id === controlledPlayer.id) continue;
+              const otherIdCode =
+                otherP.identityForms && otherP.identityForms.length > 2
+                  ? otherP.identityForms[otherP.currentFormIndex ?? 0] ??
+                    (otherP.isAlterEgo ? otherP.alterEgoCode : otherP.heroCode)
+                  : otherP.isAlterEgo
+                  ? otherP.alterEgoCode
+                  : otherP.heroCode;
+              const otherIdCard = catalog.byCode.get(otherIdCode);
+              const otherIdCost = getCardCostReductionAbility(otherIdCard);
+              if (otherIdCost?.canTargetAnyPlayer) {
+                const used = Boolean(
+                  (otherIdCost.oncePerRound && otherP.identityAbilityUsedThisRound) ||
+                    (otherIdCost.requiresExhaust && otherP.identityExhausted)
+                );
+                if (!used) {
+                  const cLbl = otherIdCost.reducesToZero ? "Cost 0" : `-${otherIdCost.amount} Cost`;
+                  readyPaymentHelpers.push({
+                    id: `ally_id_cost_${otherP.id}`,
+                    label: `${otherIdCard?.name ?? otherP.name} (${otherP.name}) ${cLbl}`,
+                    title: `Usar ${otherIdCard?.name} de ${otherP.name} per reduir el teu cost`,
+                    kind: "cost",
+                    onTrigger: () =>
+                      onDispatch({
+                        type: "USE_COST_REDUCTION",
+                        playerId: otherP.id,
+                        source: "identity",
+                        targetPlayerId: controlledPlayer.id,
+                      }),
+                  });
+                }
+              }
+              for (const pc of otherP.playArea) {
+                const pInfo = catalog.byCode.get(pc.code);
+                const pRes = getCardResourceAbility(pInfo);
+                if (pRes?.canTargetAnyPlayer) {
+                  const wrongForm =
+                    (pRes.formOnly === "hero" && otherP.isAlterEgo) ||
+                    (pRes.formOnly === "alter_ego" && !otherP.isAlterEgo);
+                  const disabled = Boolean(
+                    (pRes.requiresExhaust && pc.exhausted) ||
+                      (pRes.consumesUse && pc.counters <= 0) ||
+                      wrongForm
+                  );
+                  if (!disabled) {
+                    const icon = resIconMap[pRes.resource].repeat(pRes.amount);
+                    readyPaymentHelpers.push({
+                      id: `ally_res_${pc.uid}`,
+                      label: `${pInfo?.name ?? pc.code} (${otherP.name}) +${icon}`,
+                      title: `Usar ${pInfo?.name} de ${otherP.name} per generar ${icon} per a tu`,
+                      kind: "res",
+                      onTrigger: () =>
+                        onDispatch({
+                          type: "USE_RESOURCE_ABILITY",
+                          playerId: otherP.id,
+                          source: "playArea",
+                          cardUid: pc.uid,
+                          targetPlayerId: controlledPlayer.id,
+                        }),
+                    });
+                  }
+                }
+                const pCost = getCardCostReductionAbility(pInfo);
+                if (pCost?.canTargetAnyPlayer) {
+                  const wrongForm =
+                    (pCost.formOnly === "hero" && otherP.isAlterEgo) ||
+                    (pCost.formOnly === "alter_ego" && !otherP.isAlterEgo);
+                  const disabled = Boolean((pCost.requiresExhaust && pc.exhausted) || wrongForm);
+                  if (!disabled) {
+                    const cLbl = pCost.reducesToZero ? "Cost 0" : `-${pCost.amount} Cost`;
+                    readyPaymentHelpers.push({
+                      id: `ally_cost_${pc.uid}`,
+                      label: `${pInfo?.name ?? pc.code} (${otherP.name}) ${cLbl}`,
+                      title: `Usar ${pInfo?.name} de ${otherP.name} per reduir el teu cost`,
+                      kind: "cost",
+                      onTrigger: () =>
+                        onDispatch({
+                          type: "USE_COST_REDUCTION",
+                          playerId: otherP.id,
+                          source: "playArea",
+                          cardUid: pc.uid,
+                          targetPlayerId: controlledPlayer.id,
+                        }),
+                    });
+                  }
+                }
               }
             }
           }
@@ -3415,7 +3647,7 @@ export function GameTable({
 
                   {pendingDiscount > 0 && (
                     <span className="px-2 py-0.5 rounded-lg bg-sky-500/20 border border-sky-400/60 text-[10px] font-black text-sky-200">
-                      🏷️ -{pendingDiscount} Cost actiu
+                      🏷️ {pendingDiscount >= 50 ? "Cost 0 actiu" : `-${pendingDiscount} Cost actiu`}
                     </span>
                   )}
 

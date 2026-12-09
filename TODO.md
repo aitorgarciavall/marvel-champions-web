@@ -112,3 +112,7 @@ Tots els punts de l'auditoria sobre les 1.807 cartes úniques de jugador + la mi
     - Si **no hi ha cap altre enemic** en joc (o cap pla secundari), aplica el dany directament al **Vilà** (o l'amenaça al **Pla Principal**), respectant *Atordit*, *Confús*, *Dur*, *Brutalitat*, *Penetrant*, *Represàlia* i bonus per recurs pagat.
     - Si **hi ha més enemics** legalment atacables, obre el selector d'objectius respectant **Guàrdia**, **Crisi**, **Patrulla** i **Àrees separades**.
   - Tots els sequaços duplicats en joc (siguin del mateix jugador o de jugadors diferents) reben automàticament una etiqueta única **`#1`**, **`#2`**, **`#3`** visible sobre la carta al tauler, als botons del selector d'objectius (amb ressaltat en passar el cursor per sobre), al selector de millores vinculades i al registre de xat.
+- [x] **E15. Reduccions de cost i recursos multi-jugador amb selecció de destinatari (Helitransporte, Torre de los Vengadores, Steve Rogers, Campaña de reclutamiento, Comedor social, Milano, Jet-X, Personal de apoyo, Lengua de signos, «Bienvenido a bordo», Apuesta segura):**
+  - En **partida en solitari (1 jugador)**, s'apliquen directament en 1 clic sense preguntar res.
+  - En **multijugador (2+ jugadors)**, obren un selector clar per triar quin jugador rep el descompte o recurs (i també apareixen directament com a botons d'1 clic dins la barra de pagament de qualsevol company).
+  - Corregit l'esgotament automàtic d'*Helitransporte* (la paraula *Exhaust* estava a la primera frase del text).

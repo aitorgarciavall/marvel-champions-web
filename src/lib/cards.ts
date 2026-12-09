@@ -1320,6 +1320,8 @@ export interface CardResourceAbility {
   formOnly?: "hero" | "alter_ego";
   restrictionHint?: string;
   specialMode?: "top_discard" | "weather_deck";
+  canTargetAnyPlayer?: boolean;
+  targetTraitRequirement?: string;
 }
 
 export interface CardCostReductionAbility {
@@ -1329,6 +1331,8 @@ export interface CardCostReductionAbility {
   oncePerRound: boolean;
   formOnly?: "hero" | "alter_ego";
   hint?: string;
+  canTargetAnyPlayer?: boolean;
+  reducesToZero?: boolean;
 }
 
 function stripHtmlKeepIcons(text?: string | null): string {
@@ -1551,6 +1555,15 @@ export function getCardResourceAbility(card?: CardData): CardResourceAbility | n
     restrictionHint = forMatch[1].replace(/\[\[|\]\]/g, "").trim();
   }
 
+  // Detect multi-player resource generators (Milano, The X-Jet, Support Staff, American Sign Language)
+  const canTargetAnyPlayer =
+    /\b(?:for any player|for a player|by any player|choose a player)\b/i.test(firstSentence);
+  let targetTraitRequirement: string | undefined;
+  if (canTargetAnyPlayer) {
+    const trMatch = firstSentence.match(/identity has the \[\[([^\]]+)\]\] trait/i);
+    if (trMatch) targetTraitRequirement = trMatch[1].trim();
+  }
+
   return {
     resource,
     amount,
@@ -1561,12 +1574,14 @@ export function getCardResourceAbility(card?: CardData): CardResourceAbility | n
     oncePerRound,
     formOnly,
     restrictionHint,
+    canTargetAnyPlayer: canTargetAnyPlayer || undefined,
+    targetTraitRequirement,
   };
 }
 
 /**
  * Parses table/identity cost-reduction abilities (Helicarrier, Deft Focus, Steve Rogers,
- * Avengers Tower, Team-Building Exercise, Nakia Bahadir, etc.).
+ * Avengers Tower, Team-Building Exercise, Nakia Bahadir, Soup Kitchen, Recruitment Drive, etc.).
  */
 export function getCardCostReductionAbility(card?: CardData): CardCostReductionAbility | null {
   if (!card) return null;
@@ -1576,44 +1591,73 @@ export function getCardCostReductionAbility(card?: CardData): CardCostReductionA
   if (!en) return null;
 
   // Exclude self-cost reducers ("Reduce the cost to play <this card>")
-  if (!/(?:reduce|reducing)\s+(?:the\s+|its\s+)?(?:resource\s+)?cost\s+of/i.test(en) &&
-      !/reducing its (?:resource )?cost by/i.test(en)) {
+  if (
+    !/(?:reduce|reducing)\s+(?:the\s+|its\s+)?(?:resource\s+)?cost\s+of/i.test(en) &&
+    !/reducing its (?:resource )?cost by/i.test(en)
+  ) {
     return null;
   }
 
-  // Find the sentence describing the cost reduction
+  // Split sentences and also include the immediately preceding trigger sentence when split by "."
+  // (e.g. Helicarrier: "Action: Exhaust Helicarrier → choose a player. Reduce the resource cost of the next card that player plays this phase by 1.")
   const sentences = en.split(/(?<=[.!])\s+/);
-  const clause = sentences.find((s) =>
-    /(?:reduce|reducing)\s+(?:the\s+|its\s+)?(?:resource\s+)?cost/i.test(s)
+  const clauseIdx = sentences.findIndex(
+    (s) =>
+      /(?:reduce|reducing)\s+(?:the\s+|its\s+)?(?:resource\s+)?cost/i.test(s) &&
+      !/cost to play/i.test(s)
   );
-  if (!clause) return null;
+  if (clauseIdx === -1) return null;
 
-  // Skip self-play reducers like "Reduce the cost to play Mission Leader..."
-  if (/cost to play/i.test(clause)) return null;
-  // Skip Star-Lord (requires dealing an encounter card) and Recruitment Drive (reduces to 0)
-  if (/deal yourself 1 facedown encounter/i.test(clause)) return null;
+  const clause = sentences[clauseIdx];
+  const prevSentence = clauseIdx > 0 ? sentences[clauseIdx - 1] : "";
+  const prevIsTriggerForClause =
+    Boolean(prevSentence) &&
+    /(?:Action|Interrupt|Response|Exhaust|Discard|choose a player)/i.test(prevSentence) &&
+    !/^Max \d+|^Setup|^If each/i.test(prevSentence);
+  const combined = prevIsTriggerForClause ? `${prevSentence} ${clause}` : clause;
 
+  // Skip Star-Lord (requires dealing an encounter card)
+  if (/deal yourself 1 facedown encounter/i.test(combined)) return null;
+
+  const reducesToZero = /\bcost[^.]*?to 0\b/i.test(clause);
   const amtMatch = clause.match(/cost[^.]*?by (\d+)/i);
-  const amount = amtMatch ? parseInt(amtMatch[1], 10) : 1;
+  const amount = reducesToZero ? 99 : amtMatch ? parseInt(amtMatch[1], 10) : 1;
 
   let formOnly: "hero" | "alter_ego" | undefined;
-  if (/Hero Action:/i.test(clause)) formOnly = "hero";
-  else if (/Alter-Ego Action:/i.test(clause)) formOnly = "alter_ego";
+  if (/Hero Action:/i.test(combined)) formOnly = "hero";
+  else if (/Alter-Ego Action:|Alter-ego form only/i.test(en)) formOnly = "alter_ego";
   else if (card.type_code === "hero") formOnly = "hero";
   else if (card.type_code === "alter_ego") formOnly = "alter_ego";
 
-  const requiresExhaust = /\bexhaust\b/i.test(clause);
-  const discardsSelf = /\bdiscard\b/i.test(clause) && !requiresExhaust;
+  const requiresExhaust = /\bexhaust\b/i.test(combined);
+  const discardsSelf = /\bdiscard\b/i.test(combined) && !requiresExhaust;
   const oncePerRound =
-    !requiresExhaust && (/first .*? each round|once per (?:round|phase)/i.test(clause) || card.type_code === "alter_ego" || card.type_code === "hero");
+    !requiresExhaust &&
+    !discardsSelf &&
+    (/first .*? each round|once per (?:round|phase)/i.test(combined) ||
+      card.type_code === "alter_ego" ||
+      card.type_code === "hero");
+
+  // Detect abilities that let you choose a player or apply to any player's next card
+  // (Helicarrier, Recruitment Drive, Steve Rogers, Avengers Tower, Soup Kitchen, Mission Team)
+  const explicitlyChoosesPlayer = /\b(?:choose a player|that player|any player|another player)\b/i.test(
+    combined
+  );
+  const appliesToNextPlayedByAnyone =
+    /\b(?:first|next)\b[^.]*\bplayed\b/i.test(clause) &&
+    !/\byou play\b|\bfrom your hand\b/i.test(clause);
+  const canTargetAnyPlayer = explicitlyChoosesPlayer || appliesToNextPlayedByAnyone;
 
   let hint = "Següent carta";
-  if (/ally/i.test(clause)) hint = "Següent Aliat";
+  if (reducesToZero && /ally/i.test(clause)) hint = "Següent Aliat (cost 0)";
+  else if (/ally or support/i.test(clause)) hint = "Següent Aliat/Suport";
+  else if (/ally/i.test(clause)) hint = "Següent Aliat";
   else if (/superpower/i.test(clause)) hint = "Superpoder";
   else if (/S\.H\.I\.E\.L\.D\./i.test(clause)) hint = "Carta S.H.I.E.L.D.";
-  else if (/trait in common/i.test(clause)) hint = "Tret comú";
+  else if (/trait in common|shares a trait/i.test(combined)) hint = "Tret comú";
   else if (/identity-specific/i.test(clause)) hint = "Carta d'Heroi";
   else if (/aerial/i.test(clause)) hint = "Esdeveniment Aeri";
+  else if (/event/i.test(clause)) hint = "Següent Esdeveniment";
 
   return {
     amount,
@@ -1622,5 +1666,30 @@ export function getCardCostReductionAbility(card?: CardData): CardCostReductionA
     oncePerRound,
     formOnly,
     hint,
+    canTargetAnyPlayer: canTargetAnyPlayer || undefined,
+    reducesToZero: reducesToZero || undefined,
+  };
+}
+
+/**
+ * Detects event cards whose main action reduces the cost of the next card/ally played this phase
+ * (e.g. "Welcome Aboard" -2 next ally, Sure Gamble -3 next card).
+ */
+export function getEventCostReductionInfo(card?: CardData): {
+  amount: number;
+  hint: string;
+  canTargetAnyPlayer: boolean;
+} | null {
+  if (!card || card.type_code !== "event") return null;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  if (!en) return null;
+  const m = en.match(
+    /reduce the (?:resource )?cost of the next (ally|card) played this phase by (\d+)/i
+  );
+  if (!m) return null;
+  return {
+    amount: parseInt(m[2], 10),
+    hint: m[1].toLowerCase() === "ally" ? "Següent Aliat" : "Següent carta",
+    canTargetAnyPlayer: true,
   };
 }
