@@ -1693,3 +1693,176 @@ export function getEventCostReductionInfo(card?: CardData): {
     canTargetAnyPlayer: true,
   };
 }
+
+/**
+ * Detects upgrades/supports with "Play under any player's control." (42 cards:
+ * Combat Training, Heroic Intuition, Armored Vest, Endurance, Down Time, Martial Prowess,
+ * Sense of Justice, Nerves of Steel, Unflappable, Electrostatic Armor, Crew Quarters, etc.).
+ */
+export function canPlayUnderAnyPlayersControl(card?: CardData): boolean {
+  if (!card || !["upgrade", "support"].includes(card.type_code)) return false;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  return /play under any player'?s control/i.test(en);
+}
+
+export interface CardDrawAbility {
+  amount: number;
+  requiresExhaust: boolean;
+  oncePerRound: boolean;
+  formOnly?: "hero" | "alter_ego";
+  canTargetAnyPlayer: boolean;
+}
+
+/**
+ * Detects table/identity "draw card" action abilities targeting a chosen player
+ * (Avengers Mansion, Carol Danvers Commander, Mission Team B, Kurt's Chapel, etc.).
+ */
+export function getCardDrawAbility(card?: CardData): CardDrawAbility | null {
+  if (!card || !["hero", "alter_ego", "support", "upgrade"].includes(card.type_code)) return null;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  if (!en) return null;
+
+  // Match "Action: Exhaust ... -> choose a player. That player draws 1 card." or "Action: Choose a player to draw 1 card."
+  const isTargetDraw =
+    /(?:Action|Response):[^.]*(?:choose a player)[^.]*(?:draws? (\d+) card|to draw (\d+) card)/i.test(
+      en
+    ) ||
+    /Action:[^.]*choose a player\.\s*that player draws? (\d+) card/i.test(en);
+  if (!isTargetDraw) return null;
+
+  const amtMatch = en.match(/(?:draws?|to draw) (\d+) card/i);
+  const amount = amtMatch ? parseInt(amtMatch[1], 10) : 1;
+
+  let formOnly: "hero" | "alter_ego" | undefined;
+  if (/Hero Action:/i.test(en) || card.type_code === "hero") formOnly = "hero";
+  else if (/Alter-Ego (?:Action|Response):/i.test(en) || card.type_code === "alter_ego") {
+    formOnly = "alter_ego";
+  }
+
+  const requiresExhaust = /\bexhaust\b/i.test(en);
+  const oncePerRound = !requiresExhaust && (/limit once per round/i.test(en) || card.type_code === "alter_ego" || card.type_code === "hero");
+
+  return {
+    amount,
+    requiresExhaust,
+    oncePerRound,
+    formOnly,
+    canTargetAnyPlayer: true,
+  };
+}
+
+export interface CardHealAbility {
+  amount: number;
+  requiresExhaust: boolean;
+  consumesUse: boolean;
+  formOnly?: "hero" | "alter_ego";
+  canTargetAnyPlayer: boolean;
+  allowAllies: boolean;
+  alterEgoOnly?: boolean;
+  specificCharacter?: string;
+}
+
+/**
+ * Detects table heal abilities (Med Team, Crew Quarters, Aunt May, Cargo Hold, etc.).
+ */
+export function getCardHealAbility(card?: CardData): CardHealAbility | null {
+  if (!card || !["support", "upgrade"].includes(card.type_code)) return null;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  if (!en) return null;
+
+  const m = en.match(
+    /(?:Action):[^.]*heal (\d+) damage from (any friendly character|any character|a friendly character|an alter-ego|an identity|a hero|peter parker|your identity|your hero)/i
+  );
+  if (!m) return null;
+
+  const amount = parseInt(m[1], 10);
+  const targetStr = m[2].toLowerCase();
+
+  let formOnly: "hero" | "alter_ego" | undefined;
+  if (/Hero Action:/i.test(en)) formOnly = "hero";
+  else if (/Alter-Ego Action:/i.test(en)) formOnly = "alter_ego";
+
+  const requiresExhaust = /\bexhaust\b/i.test(en);
+  const consumesUse = /\bremove 1\b[^.]*\bcounter/i.test(en);
+
+  const isAnyFriendly =
+    targetStr === "any friendly character" ||
+    targetStr === "any character" ||
+    targetStr === "a friendly character";
+  const isAnyIdentity = targetStr === "an identity" || targetStr === "a hero";
+  const isAlterEgo = targetStr === "an alter-ego";
+
+  return {
+    amount,
+    requiresExhaust,
+    consumesUse,
+    formOnly,
+    canTargetAnyPlayer: isAnyFriendly || isAnyIdentity || isAlterEgo,
+    allowAllies: isAnyFriendly,
+    alterEgoOnly: isAlterEgo || undefined,
+    specificCharacter: targetStr === "peter parker" ? "Peter Parker" : undefined,
+  };
+}
+
+/**
+ * Detects targeted Heal event cards (e.g. First Aid: "Heal 2 damage from any character.").
+ */
+export function getEventHealInfo(card?: CardData): {
+  amount: number;
+  canTargetAnyPlayer: boolean;
+  allowAllies: boolean;
+} | null {
+  if (!card || card.type_code !== "event") return null;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  if (!en) return null;
+  // Skip multi-choice or attack-linked heals
+  if (/choose one|choose:|deal \d+ damage/i.test(en)) return null;
+  const m = en.match(
+    /heal (\d+) damage from (any character|any friendly character|a friendly character|an identity|a hero)/i
+  );
+  if (!m) return null;
+  const targetStr = m[2].toLowerCase();
+  return {
+    amount: parseInt(m[1], 10),
+    canTargetAnyPlayer: true,
+    allowAllies: targetStr.includes("character"),
+  };
+}
+
+export interface PlayerAoeAbility {
+  amount: number;
+  requiresExhaust: boolean;
+  consumesUse: boolean;
+  formOnly?: "hero" | "alter_ego";
+  ranged?: boolean;
+  discardToughFirst?: boolean;
+}
+
+/**
+ * Detects cards that say "choose a player -> deal X damage to the villain and each minion engaged with that player"
+ * (Explosive Arrow, Spray Fire, Blast of Wind, Bombs Away, Rocket Launcher, The Bellerophon...).
+ */
+export function getPlayerAoeDamageInfo(card?: CardData): PlayerAoeAbility | null {
+  if (!card || !["event", "support", "upgrade"].includes(card.type_code)) return null;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  if (!en) return null;
+  if (/special:|choose one/i.test(en)) return null;
+
+  const m = en.match(
+    /choose a player[^.]*(?:deal (\d+) damage to the villain and (?:to )?each (?:minion|enemy) engaged with that player)/i
+  );
+  if (!m) return null;
+
+  let formOnly: "hero" | "alter_ego" | undefined;
+  if (/Hero Action/i.test(en)) formOnly = "hero";
+  else if (/Alter-Ego Action/i.test(en)) formOnly = "alter_ego";
+
+  return {
+    amount: parseInt(m[1], 10),
+    requiresExhaust: card.type_code !== "event" && /\bexhaust\b/i.test(en),
+    consumesUse: card.type_code !== "event" && /\bremove 1\b[^.]*\bcounter/i.test(en),
+    formOnly,
+    ranged: /gains ranged/i.test(en) || undefined,
+    discardToughFirst: /discarding all tough status cards/i.test(en) || undefined,
+  };
+}

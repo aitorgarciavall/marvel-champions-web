@@ -22,9 +22,12 @@ import {
   buildAutoDeckSlots,
   canCardCancelBoost,
   canCardCancelRevealedEncounter,
+  canPlayUnderAnyPlayersControl,
   cleanCardText,
   getAmplifyIconCount,
   getCardCostReductionAbility,
+  getCardDrawAbility,
+  getCardHealAbility,
   getCardResourceAbility,
   getCardResources,
   getCardStatModifiers,
@@ -33,9 +36,11 @@ import {
   getEventAutoEffect,
   getEventCostReductionInfo,
   getEventFormRestriction,
+  getEventHealInfo,
   getHazardIconCount,
   getHinderAmount,
   getInciteValue,
+  getPlayerAoeDamageInfo,
   getResourceSpendEffect,
   getResourceValueForTarget,
   getRetaliateValue,
@@ -598,6 +603,34 @@ export type GameAction =
       cardUid?: string;
       targetPlayerId?: string;
     }
+  | {
+      type: "USE_DRAW_ABILITY";
+      playerId: string;
+      source: "identity" | "playArea";
+      cardUid?: string;
+      targetPlayerId?: string;
+    }
+  | {
+      type: "USE_HEAL_ABILITY";
+      playerId: string;
+      cardUid: string;
+      targetKind: "player" | "ally";
+      targetPlayerId: string;
+      targetAllyUid?: string;
+    }
+  | {
+      type: "USE_PLAYER_AOE_ABILITY";
+      playerId: string;
+      cardUid: string;
+      targetPlayerId: string;
+    }
+  | {
+      type: "RESOLVE_FRIENDLY_TARGET";
+      targetKind: "player" | "ally";
+      targetPlayerId: string;
+      targetAllyUid?: string;
+    }
+  | { type: "CANCEL_FRIENDLY_TARGET" }
   | { type: "TOGGLE_EXHAUST_IDENTITY"; playerId: string }
   | { type: "ADJUST_PLAYER_HP"; playerId: string; delta: number }
   | { type: "TOGGLE_PLAYER_STATUS"; playerId: string; status: keyof StatusTokens }
@@ -622,6 +655,7 @@ export type GameAction =
       bonusResources?: number;
       costDiscount?: number;
       freePlay?: boolean;
+      targetControlPlayerId?: string;
     }
   | {
       type: "HERO_BASIC_ACTION";
@@ -2586,58 +2620,75 @@ export function applyGameAction(
         !isEvent && !isPlayerSideScheme ? getCardStatModifiers(targetInfo) : null;
       const hpBonusOnEnter = cardMods ? cardMods.maxHp : 0;
 
+      const controlRecipient =
+        !isEvent &&
+        !isPlayerSideScheme &&
+        canPlayUnderAnyPlayersControl(targetInfo) &&
+        action.targetControlPlayerId
+          ? state.players.find((p) => p.id === action.targetControlPlayerId) ?? player
+          : player;
+      const enteredCardInst: CardInstance = {
+        ...targetCard,
+        exhausted: false,
+        damage: 0,
+        counters: initialUses,
+        status: { ...emptyStatus(), tough: allyStartsTough },
+      };
+
       const players = state.players.map((p) => {
-        if (p.id !== action.playerId) return p;
-        const hand = p.hand.filter((c) => !spentSet.has(c.uid));
-        const nextPlayArea =
-          !isEvent && !isPlayerSideScheme
-            ? [
-                ...p.playArea,
-                {
-                  ...targetCard,
-                  exhausted: false,
-                  damage: 0,
-                  counters: initialUses,
-                  status: { ...emptyStatus(), tough: allyStartsTough },
-                },
-              ]
-            : p.playArea;
-        const nextDiscard = isEvent
-          ? [{ ...targetCard, exhausted: false }, ...discardedPayments, ...p.discard]
-          : [...discardedPayments, ...p.discard];
+        let nextP = p;
 
-        const nextPlayerDraft: PlayerState = {
-          ...p,
-          hand,
-          playArea: nextPlayArea,
-          discard: nextDiscard,
-          maxHp: p.maxHp + hpBonusOnEnter,
-          hp: p.hp + hpBonusOnEnter,
-          resourcePool: emptyResourcePool(), // Unspent resources are lost after paying
-          nextCardCostDiscount: 0,
-        };
+        // 1. Payer removes played card + payment cards, clears pool & discount
+        if (p.id === action.playerId) {
+          const hand = p.hand.filter((c) => !spentSet.has(c.uid));
+          const nextDiscard = isEvent
+            ? [{ ...targetCard, exhausted: false }, ...discardedPayments, ...p.discard]
+            : [...discardedPayments, ...p.discard];
+          nextP = {
+            ...nextP,
+            hand,
+            discard: nextDiscard,
+            resourcePool: emptyResourcePool(), // Unspent resources are lost after paying
+            nextCardCostDiscount: 0,
+          };
+        }
 
-        if (targetInfo.type_code === "ally") {
-          const effLimit = getEffectiveHeroStats(nextPlayerDraft, catalog).allyLimit;
-          const allyCount = nextPlayArea.filter(
-            (c) => catalog.byCode.get(c.code)?.type_code === "ally"
-          ).length;
-          if (allyCount > effLimit) {
-            allyWarning = ` ⚠️ Límit d'aliats: tens ${allyCount}/${effLimit} aliats (descarta'n 1).`;
+        // 2. Recipient receives the card in playArea (and any +maxHp bonus like Endurance!)
+        if (!isEvent && !isPlayerSideScheme && p.id === controlRecipient.id) {
+          const nextPlayArea = [...nextP.playArea, enteredCardInst];
+          nextP = {
+            ...nextP,
+            playArea: nextPlayArea,
+            maxHp: nextP.maxHp + hpBonusOnEnter,
+            hp: nextP.hp + hpBonusOnEnter,
+          };
+
+          if (targetInfo.type_code === "ally") {
+            const effLimit = getEffectiveHeroStats(nextP, catalog).allyLimit;
+            const allyCount = nextPlayArea.filter(
+              (c) => catalog.byCode.get(c.code)?.type_code === "ally"
+            ).length;
+            if (allyCount > effLimit) {
+              allyWarning = ` ⚠️ Límit d'aliats: tens ${allyCount}/${effLimit} aliats (descarta'n 1).`;
+            }
+          }
+
+          if (hasRestrictedKeyword(targetInfo)) {
+            const restCount = nextPlayArea.filter((c) =>
+              hasRestrictedKeyword(catalog.byCode.get(c.code))
+            ).length;
+            if (restCount > 2) {
+              restrictedWarning = ` ⚠️ Límit de Restringides (${restCount}/2): descarta 1 millora Restringida!`;
+            }
           }
         }
 
-        if (hasRestrictedKeyword(targetInfo)) {
-          const restCount = nextPlayArea.filter((c) =>
-            hasRestrictedKeyword(catalog.byCode.get(c.code))
-          ).length;
-          if (restCount > 2) {
-            restrictedWarning = ` ⚠️ Límit de Restringides (${restCount}/2): descarta 1 millora Restringida!`;
-          }
-        }
-
-        return nextPlayerDraft;
+        return nextP;
       });
+      const controlNote =
+        controlRecipient.id !== player.id
+          ? ` sota el control de ${controlRecipient.name}`
+          : "";
 
       let nextVillain = state.villain;
       if (isPlayerSideScheme && nextVillain) {
@@ -2843,7 +2894,7 @@ export function applyGameAction(
         log: pushLog(
           state.log,
           player.name,
-          `${isEvent ? "juga l'esdeveniment" : "posa en joc"} "${targetInfo.name}" (${payDesc}${
+          `${isEvent ? "juga l'esdeveniment" : "posa en joc"} "${targetInfo.name}"${controlNote} (${payDesc}${
             pendingDiscount > 0 ? `, -${pendingDiscount} descompte` : ""
           })${initialUses > 0 ? ` amb ${initialUses} usos` : ""}${
             hpBonusOnEnter > 0 ? ` (+${hpBonusOnEnter} PV màx.!)` : ""
@@ -2886,6 +2937,94 @@ export function applyGameAction(
                   effect: "grant_discount",
                   amount: evCost.amount,
                 })),
+              },
+            };
+          }
+        }
+      }
+
+      // Automatic resolution for Heal events (e.g. First Aid: heal 2 damage from any character)
+      if (isEvent) {
+        const evHeal = getEventHealInfo(targetInfo);
+        if (evHeal) {
+          const damagedAllies = evHeal.allowAllies
+            ? afterPlayState.players.flatMap((p) =>
+                p.playArea.filter(
+                  (c) => catalog.byCode.get(c.code)?.type_code === "ally" && c.damage > 0
+                )
+              )
+            : [];
+          if (afterPlayState.players.length === 1 && damagedAllies.length === 0) {
+            // Solo and no wounded allies -> heal self directly!
+            const p0 = afterPlayState.players[0];
+            const nextHp = Math.min(p0.maxHp, p0.hp + evHeal.amount);
+            afterPlayState = {
+              ...afterPlayState,
+              players: afterPlayState.players.map((p) =>
+                p.id === p0.id ? { ...p, hp: nextHp } : p
+              ),
+              log: pushLog(
+                afterPlayState.log,
+                targetInfo.name,
+                `💚 cura +${evHeal.amount} PV a ${p0.name} (${nextHp}/${p0.maxHp} PV).`
+              ),
+            };
+          } else {
+            afterPlayState = {
+              ...afterPlayState,
+              pendingFriendlyTarget: {
+                id: uid("ft"),
+                actorPlayerId: player.id,
+                cardCode: targetInfo.code,
+                cardName: targetInfo.name,
+                kind: "heal",
+                amount: evHeal.amount,
+                allowAllies: evHeal.allowAllies,
+              },
+            };
+          }
+        }
+      }
+
+      // Automatic resolution for Player-targeted AoE events (Explosive Arrow, Spray Fire, Blast of Wind, Bombs Away...)
+      if (isEvent && afterPlayState.villain) {
+        const evAoe = getPlayerAoeDamageInfo(targetInfo);
+        if (evAoe) {
+          if (afterPlayState.players.length === 1) {
+            afterPlayState = applyGameAction(
+              {
+                ...afterPlayState,
+                pendingFriendlyTarget: {
+                  id: uid("ft"),
+                  actorPlayerId: player.id,
+                  cardCode: targetInfo.code,
+                  cardName: targetInfo.name,
+                  kind: "player_aoe",
+                  amount: evAoe.amount,
+                  ranged: evAoe.ranged,
+                  discardToughFirst: evAoe.discardToughFirst,
+                },
+              },
+              {
+                type: "RESOLVE_FRIENDLY_TARGET",
+                targetKind: "player",
+                targetPlayerId: afterPlayState.players[0].id,
+              },
+              catalog,
+              allCards
+            );
+          } else {
+            afterPlayState = {
+              ...afterPlayState,
+              pendingFriendlyTarget: {
+                id: uid("ft"),
+                actorPlayerId: player.id,
+                cardCode: targetInfo.code,
+                cardName: targetInfo.name,
+                kind: "player_aoe",
+                amount: evAoe.amount,
+                ranged: evAoe.ranged,
+                discardToughFirst: evAoe.discardToughFirst,
               },
             };
           }
@@ -6792,6 +6931,324 @@ export function applyGameAction(
         ),
         updatedAt: now,
       };
+    }
+
+    case "USE_DRAW_ABILITY": {
+      const player = state.players.find((p) => p.id === action.playerId);
+      if (!player) return state;
+
+      let cardInfo: CardData | undefined;
+      let playCardInst: CardInstance | undefined;
+      if (action.source === "identity") {
+        cardInfo = catalog.byCode.get(getActiveIdentityCode(player));
+      } else {
+        playCardInst = player.playArea.find((c) => c.uid === action.cardUid);
+        if (!playCardInst) return state;
+        cardInfo = catalog.byCode.get(playCardInst.code);
+      }
+      if (!cardInfo) return state;
+
+      const ability = getCardDrawAbility(cardInfo);
+      if (!ability) return state;
+
+      if (ability.formOnly === "hero" && player.isAlterEgo) {
+        return {
+          ...state,
+          log: pushLog(state.log, player.name, `⚠️ "${cardInfo.name}" requereix forma d'Heroi.`, "system"),
+          updatedAt: now,
+        };
+      }
+      if (ability.formOnly === "alter_ego" && !player.isAlterEgo) {
+        return {
+          ...state,
+          log: pushLog(state.log, player.name, `⚠️ "${cardInfo.name}" requereix forma d'Alter-Ego.`, "system"),
+          updatedAt: now,
+        };
+      }
+      if (action.source === "identity") {
+        if (ability.oncePerRound && player.identityAbilityUsedThisRound) {
+          return {
+            ...state,
+            log: pushLog(state.log, player.name, `⚠️ Ja has usat l'habilitat de ${cardInfo.name} aquesta ronda.`, "system"),
+            updatedAt: now,
+          };
+        }
+        if (ability.requiresExhaust && player.identityExhausted) return state;
+      } else if (playCardInst && ability.requiresExhaust && playCardInst.exhausted) {
+        return state;
+      }
+
+      const recipient =
+        ability.canTargetAnyPlayer && action.targetPlayerId
+          ? state.players.find((p) => p.id === action.targetPlayerId) ?? player
+          : player;
+
+      // 1. Owner pays exhaust / once-per-round
+      let workingPlayers = state.players.map((p) => {
+        if (p.id !== player.id) return p;
+        if (action.source === "identity") {
+          return {
+            ...p,
+            identityExhausted: ability.requiresExhaust ? true : p.identityExhausted,
+            identityAbilityUsedThisRound: ability.oncePerRound ? true : p.identityAbilityUsedThisRound,
+          };
+        }
+        return {
+          ...p,
+          playArea: p.playArea.map((c) =>
+            c.uid === playCardInst?.uid && ability.requiresExhaust ? { ...c, exhausted: true } : c
+          ),
+        };
+      });
+
+      // 2. Recipient draws card(s)
+      const recNow = workingPlayers.find((p) => p.id === recipient.id)!;
+      const drawn = drawFromPlayerDeck(recNow, ability.amount, state.log, state.villain);
+      workingPlayers = workingPlayers.map((p) => (p.id === recipient.id ? drawn.player : p));
+
+      return {
+        ...state,
+        players: workingPlayers,
+        villain: drawn.villain,
+        log: pushLog(
+          drawn.log,
+          player.name,
+          `usa "${cardInfo.name}" → ${
+            recipient.id !== player.id ? `${recipient.name} roba` : "roba"
+          } ${ability.amount} ${ability.amount === 1 ? "carta" : "cartes"}!`
+        ),
+        updatedAt: now,
+      };
+    }
+
+    case "USE_HEAL_ABILITY": {
+      const player = state.players.find((p) => p.id === action.playerId);
+      const cardInst = player?.playArea.find((c) => c.uid === action.cardUid);
+      if (!player || !cardInst) return state;
+      const cardInfo = catalog.byCode.get(cardInst.code);
+      const ability = getCardHealAbility(cardInfo);
+      if (!cardInfo || !ability) return state;
+
+      if (ability.formOnly === "hero" && player.isAlterEgo) return state;
+      if (ability.formOnly === "alter_ego" && !player.isAlterEgo) return state;
+      if (ability.requiresExhaust && cardInst.exhausted) return state;
+      if (ability.consumesUse && cardInst.counters <= 0) return state;
+
+      let discardedNote = "";
+      let healLogMsg = "";
+
+      const players = state.players.map((p) => {
+        let nextP = p;
+
+        // 1. Owner pays exhaust / counter
+        if (p.id === player.id) {
+          const nextCounters = ability.consumesUse
+            ? Math.max(0, cardInst.counters - 1)
+            : cardInst.counters;
+          if (ability.consumesUse && nextCounters === 0 && !isPermanentCard(cardInfo)) {
+            nextP = {
+              ...nextP,
+              playArea: nextP.playArea.filter((c) => c.uid !== cardInst.uid),
+              discard: [{ ...cardInst, exhausted: false, counters: 0 }, ...nextP.discard],
+            };
+            discardedNote = " (últim ús → descartada)";
+          } else {
+            nextP = {
+              ...nextP,
+              playArea: nextP.playArea.map((c) =>
+                c.uid === cardInst.uid
+                  ? {
+                      ...c,
+                      exhausted: ability.requiresExhaust ? true : c.exhausted,
+                      counters: nextCounters,
+                    }
+                  : c
+              ),
+            };
+          }
+        }
+
+        // 2. Target receives heal
+        if (p.id === action.targetPlayerId) {
+          if (action.targetKind === "player") {
+            const nextHp = Math.min(nextP.maxHp, nextP.hp + ability.amount);
+            nextP = { ...nextP, hp: nextHp };
+            healLogMsg = `💚 cura +${ability.amount} PV a ${nextP.name} (${nextHp}/${nextP.maxHp} PV)`;
+          } else if (action.targetAllyUid) {
+            const allyInst = nextP.playArea.find((c) => c.uid === action.targetAllyUid);
+            if (allyInst) {
+              const aInfo = catalog.byCode.get(allyInst.code);
+              const nextDmg = Math.max(0, allyInst.damage - ability.amount);
+              nextP = {
+                ...nextP,
+                playArea: nextP.playArea.map((c) =>
+                  c.uid === allyInst.uid ? { ...c, damage: nextDmg } : c
+                ),
+              };
+              healLogMsg = `💚 cura ${ability.amount} de dany a l'aliat "${aInfo?.name ?? allyInst.code}" (dany restant: ${nextDmg})`;
+            }
+          }
+        }
+
+        return nextP;
+      });
+
+      return {
+        ...state,
+        players,
+        log: pushLog(
+          state.log,
+          player.name,
+          `usa "${cardInfo.name}" → ${healLogMsg || `cura ${ability.amount}`}${discardedNote}.`
+        ),
+        updatedAt: now,
+      };
+    }
+
+    case "USE_PLAYER_AOE_ABILITY": {
+      const player = state.players.find((p) => p.id === action.playerId);
+      const cardInst = player?.playArea.find((c) => c.uid === action.cardUid);
+      if (!player || !cardInst || !state.villain) return state;
+      const cardInfo = catalog.byCode.get(cardInst.code);
+      const aoe = getPlayerAoeDamageInfo(cardInfo);
+      if (!cardInfo || !aoe) return state;
+
+      if (aoe.formOnly === "hero" && player.isAlterEgo) return state;
+      if (aoe.formOnly === "alter_ego" && !player.isAlterEgo) return state;
+      if (aoe.requiresExhaust && cardInst.exhausted) return state;
+      if (aoe.consumesUse && cardInst.counters <= 0) return state;
+
+      const nextPlayers = state.players.map((p) => {
+        if (p.id !== player.id) return p;
+        const nextCounters = aoe.consumesUse ? Math.max(0, cardInst.counters - 1) : cardInst.counters;
+        if (aoe.consumesUse && nextCounters === 0 && !isPermanentCard(cardInfo)) {
+          return {
+            ...p,
+            playArea: p.playArea.filter((c) => c.uid !== cardInst.uid),
+            discard: [{ ...cardInst, exhausted: false, counters: 0 }, ...p.discard],
+          };
+        }
+        return {
+          ...p,
+          playArea: p.playArea.map((c) =>
+            c.uid === cardInst.uid
+              ? { ...c, exhausted: aoe.requiresExhaust ? true : c.exhausted, counters: nextCounters }
+              : c
+          ),
+        };
+      });
+
+      return applyGameAction(
+        {
+          ...state,
+          players: nextPlayers,
+          pendingFriendlyTarget: {
+            id: uid("ft"),
+            actorPlayerId: player.id,
+            cardCode: cardInfo.code,
+            cardName: cardInfo.name,
+            kind: "player_aoe",
+            amount: aoe.amount,
+            ranged: aoe.ranged,
+            discardToughFirst: aoe.discardToughFirst,
+          },
+          updatedAt: now,
+        },
+        {
+          type: "RESOLVE_FRIENDLY_TARGET",
+          targetKind: "player",
+          targetPlayerId: action.targetPlayerId,
+        },
+        catalog,
+        allCards
+      );
+    }
+
+    case "CANCEL_FRIENDLY_TARGET": {
+      return { ...state, pendingFriendlyTarget: null, updatedAt: now };
+    }
+
+    case "RESOLVE_FRIENDLY_TARGET": {
+      const ft = state.pendingFriendlyTarget;
+      if (!ft) return state;
+      const baseState: GameState = { ...state, pendingFriendlyTarget: null, updatedAt: now };
+
+      if (ft.kind === "heal") {
+        const targetP = baseState.players.find((p) => p.id === action.targetPlayerId);
+        if (!targetP) return baseState;
+        if (action.targetKind === "player") {
+          const nextHp = Math.min(targetP.maxHp, targetP.hp + ft.amount);
+          return {
+            ...baseState,
+            players: baseState.players.map((p) =>
+              p.id === targetP.id ? { ...p, hp: nextHp } : p
+            ),
+            log: pushLog(
+              baseState.log,
+              ft.cardName,
+              `💚 cura +${ft.amount} PV a ${targetP.name} (${nextHp}/${targetP.maxHp} PV).`
+            ),
+          };
+        }
+        if (action.targetAllyUid) {
+          const ally = targetP.playArea.find((c) => c.uid === action.targetAllyUid);
+          if (!ally) return baseState;
+          const aInfo = catalog.byCode.get(ally.code);
+          const nextDmg = Math.max(0, ally.damage - ft.amount);
+          return {
+            ...baseState,
+            players: baseState.players.map((p) =>
+              p.id === targetP.id
+                ? {
+                    ...p,
+                    playArea: p.playArea.map((c) =>
+                      c.uid === ally.uid ? { ...c, damage: nextDmg } : c
+                    ),
+                  }
+                : p
+            ),
+            log: pushLog(
+              baseState.log,
+              ft.cardName,
+              `💚 cura ${ft.amount} de dany a "${aInfo?.name ?? ally.code}" (dany restant: ${nextDmg}).`
+            ),
+          };
+        }
+        return baseState;
+      }
+
+      if (ft.kind === "player_aoe" && baseState.villain) {
+        const chosenP = baseState.players.find((p) => p.id === action.targetPlayerId);
+        if (!chosenP) return baseState;
+        const actor = baseState.players.find((p) => p.id === ft.actorPlayerId);
+        const label = `${actor?.name ?? "Jugador"} (${ft.cardName})`;
+        const minionUids = chosenP.engagedMinions.map((m) => m.uid);
+
+        let nextState = baseState;
+        // Hit the Villain
+        nextState = dealDamageToTarget(
+          nextState,
+          { kind: "villain" },
+          ft.amount,
+          label,
+          catalog,
+          { piercing: ft.discardToughFirst, ranged: ft.ranged }
+        );
+        // Hit each minion engaged with chosen player
+        for (const mUid of minionUids) {
+          nextState = dealDamageToTarget(
+            nextState,
+            { kind: "minion", ownerPlayerId: chosenP.id, cardUid: mUid },
+            ft.amount,
+            label,
+            catalog,
+            { piercing: ft.discardToughFirst, ranged: ft.ranged }
+          );
+        }
+        return nextState;
+      }
+
+      return baseState;
     }
 
     case "SEND_CHAT": {

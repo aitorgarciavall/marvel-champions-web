@@ -63,13 +63,17 @@ import {
   type ThwartTarget,
 } from "@/lib/gameEngine";
 import {
+  canPlayUnderAnyPlayersControl,
   cleanCardText,
   getCardCostReductionAbility,
+  getCardDrawAbility,
+  getCardHealAbility,
   getCardImageUrl,
   getCardResourceAbility,
   getCardResources,
   getCardStatModifiers,
   getEventFormRestriction,
+  getPlayerAoeDamageInfo,
   getResourceBonusHint,
   getResourceValueForTarget,
   getRetaliateValue,
@@ -153,6 +157,7 @@ export function GameTable({
     paymentUids: string[];
     bonusResources: number;
     costDiscount: number;
+    targetControlPlayerId?: string;
   } | null>(null);
   const [pendingTarget, setPendingTarget] = useState<
     | {
@@ -174,13 +179,15 @@ export function GameTable({
   >(null);
   const [hoveredTargetKey, setHoveredTargetKey] = useState<string | null>(null);
   const [pendingPlayerChoice, setPendingPlayerChoice] = useState<{
-    kind: "cost" | "resource";
+    kind: "cost" | "resource" | "draw" | "heal" | "player_aoe" | "play_under_control";
     ownerPlayerId: string;
-    source: "identity" | "playArea";
+    source: "identity" | "playArea" | "hand";
     cardUid?: string;
     cardName: string;
     effectLabel: string;
     traitHint?: string;
+    allowAllies?: boolean;
+    alterEgoOnly?: boolean;
   } | null>(null);
   const [practiceProgress, setPracticeProgress] = useState<PracticeProgress>({
     flippedToHero: false,
@@ -764,13 +771,30 @@ export function GameTable({
             />
           )}
 
-          {/* MULTIPLAYER RECIPIENT SELECTOR (Helicarrier, Recruitment Drive, Avengers Tower, Steve Rogers, Milano, X-Jet...) */}
-          {pendingPlayerChoice && players.length > 1 && (
+          {/* MULTIPLAYER / FRIENDLY TARGET SELECTOR (Helicarrier, Avengers Mansion, Med Team, Crew Quarters, Rocket Launcher, Play-under-any-player...) */}
+          {pendingPlayerChoice && (
             <div className="sticky top-0 z-20 rounded-2xl border-2 border-sky-400 bg-sky-950/95 p-3.5 shadow-2xl backdrop-blur-md space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm font-black text-white">
-                  {pendingPlayerChoice.kind === "cost" ? "🏷️" : "⚡"}{" "}
-                  {pendingPlayerChoice.cardName} ({pendingPlayerChoice.effectLabel}) — Tria el jugador destinatari:
+                  {pendingPlayerChoice.kind === "cost"
+                    ? "🏷️"
+                    : pendingPlayerChoice.kind === "draw"
+                    ? "🃏"
+                    : pendingPlayerChoice.kind === "heal"
+                    ? "💚"
+                    : pendingPlayerChoice.kind === "player_aoe"
+                    ? "💥"
+                    : pendingPlayerChoice.kind === "play_under_control"
+                    ? "🛡️"
+                    : "⚡"}{" "}
+                  {pendingPlayerChoice.cardName} ({pendingPlayerChoice.effectLabel}) —{" "}
+                  {pendingPlayerChoice.kind === "heal"
+                    ? "Tria a qui curar:"
+                    : pendingPlayerChoice.kind === "play_under_control"
+                    ? "Sota el control de quin jugador vols posar-la?"
+                    : pendingPlayerChoice.kind === "player_aoe"
+                    ? "Tria quin jugador (Vilà + sequaços enfrontats a ell):"
+                    : "Tria el jugador destinatari:"}
                 </span>
                 <button
                   onClick={() => setPendingPlayerChoice(null)}
@@ -791,47 +815,210 @@ export function GameTable({
                         .toLowerCase()
                         .includes(pendingPlayerChoice.traitHint.toLowerCase())
                   );
+                  const alterEgoMismatch = Boolean(
+                    pendingPlayerChoice.alterEgoOnly && !tp.isAlterEgo
+                  );
                   const isOwner = tp.id === pendingPlayerChoice.ownerPlayerId;
                   return (
                     <button
                       key={tp.id}
+                      disabled={alterEgoMismatch}
                       onClick={() => {
                         if (pendingPlayerChoice.kind === "cost") {
                           onDispatch({
                             type: "USE_COST_REDUCTION",
                             playerId: pendingPlayerChoice.ownerPlayerId,
-                            source: pendingPlayerChoice.source,
+                            source: pendingPlayerChoice.source as "identity" | "playArea",
                             cardUid: pendingPlayerChoice.cardUid,
                             targetPlayerId: tp.id,
                           });
-                        } else {
+                        } else if (pendingPlayerChoice.kind === "resource") {
                           onDispatch({
                             type: "USE_RESOURCE_ABILITY",
                             playerId: pendingPlayerChoice.ownerPlayerId,
-                            source: pendingPlayerChoice.source,
+                            source: pendingPlayerChoice.source as "identity" | "playArea",
                             cardUid: pendingPlayerChoice.cardUid,
                             targetPlayerId: tp.id,
+                          });
+                        } else if (pendingPlayerChoice.kind === "draw") {
+                          onDispatch({
+                            type: "USE_DRAW_ABILITY",
+                            playerId: pendingPlayerChoice.ownerPlayerId,
+                            source: pendingPlayerChoice.source as "identity" | "playArea",
+                            cardUid: pendingPlayerChoice.cardUid,
+                            targetPlayerId: tp.id,
+                          });
+                        } else if (pendingPlayerChoice.kind === "heal" && pendingPlayerChoice.cardUid) {
+                          onDispatch({
+                            type: "USE_HEAL_ABILITY",
+                            playerId: pendingPlayerChoice.ownerPlayerId,
+                            cardUid: pendingPlayerChoice.cardUid,
+                            targetKind: "player",
+                            targetPlayerId: tp.id,
+                          });
+                        } else if (pendingPlayerChoice.kind === "player_aoe" && pendingPlayerChoice.cardUid) {
+                          onDispatch({
+                            type: "USE_PLAYER_AOE_ABILITY",
+                            playerId: pendingPlayerChoice.ownerPlayerId,
+                            cardUid: pendingPlayerChoice.cardUid,
+                            targetPlayerId: tp.id,
+                          });
+                        } else if (
+                          pendingPlayerChoice.kind === "play_under_control" &&
+                          pendingPlayerChoice.cardUid
+                        ) {
+                          onDispatch({
+                            type: "PAY_AND_PLAY_CARD",
+                            playerId: pendingPlayerChoice.ownerPlayerId,
+                            cardUid: pendingPlayerChoice.cardUid,
+                            paymentCardUids: [],
+                            targetControlPlayerId: tp.id,
                           });
                         }
                         setPendingPlayerChoice(null);
                       }}
-                      className={`px-3 py-1.5 rounded-xl border text-xs font-black cursor-pointer transition ${
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-black cursor-pointer transition disabled:opacity-40 disabled:cursor-not-allowed ${
                         traitMismatch
                           ? "bg-slate-800/80 hover:bg-slate-700 border-slate-600 text-slate-300"
+                          : pendingPlayerChoice.kind === "heal"
+                          ? "bg-emerald-600/85 hover:bg-emerald-500 border-emerald-300/70 text-white"
+                          : pendingPlayerChoice.kind === "player_aoe"
+                          ? "bg-orange-600/85 hover:bg-orange-500 border-orange-300/70 text-white"
                           : "bg-sky-600/85 hover:bg-sky-500 border-sky-300/70 text-white"
                       }`}
                       title={
-                        traitMismatch
+                        alterEgoMismatch
+                          ? "Requereix forma d'Alter-Ego"
+                          : traitMismatch
                           ? `Atenció: la identitat de ${tp.name} pot no tenir el tret [[${pendingPlayerChoice.traitHint}]]`
                           : `Aplicar ${pendingPlayerChoice.effectLabel} a ${tp.name}`
                       }
                     >
                       👤 {tp.name} ({tpCard?.name ?? "Heroi"})
                       {isOwner ? " · Tu" : ""}
+                      {pendingPlayerChoice.kind === "heal" ? ` · ${tp.hp}/${tp.maxHp} PV` : ""}
+                      {pendingPlayerChoice.kind === "player_aoe"
+                        ? ` · ${tp.engagedMinions.length} sequaç(os)`
+                        : ""}
+                      {alterEgoMismatch ? " · (no Alter-Ego)" : ""}
                       {traitMismatch ? ` · ⚠️ sense ${pendingPlayerChoice.traitHint}` : ""}
                     </button>
                   );
                 })}
+
+                {/* Damaged allies when healing any friendly character (Med Team!) */}
+                {pendingPlayerChoice.kind === "heal" &&
+                  pendingPlayerChoice.allowAllies &&
+                  pendingPlayerChoice.cardUid &&
+                  players.flatMap((tp) =>
+                    tp.playArea
+                      .filter(
+                        (c) => catalog.byCode.get(c.code)?.type_code === "ally" && c.damage > 0
+                      )
+                      .map((ally) => {
+                        const aInfo = catalog.byCode.get(ally.code);
+                        const aMax = aInfo?.health ?? 2;
+                        const aRem = Math.max(0, aMax - ally.damage);
+                        return (
+                          <button
+                            key={ally.uid}
+                            onClick={() => {
+                              onDispatch({
+                                type: "USE_HEAL_ABILITY",
+                                playerId: pendingPlayerChoice.ownerPlayerId,
+                                cardUid: pendingPlayerChoice.cardUid!,
+                                targetKind: "ally",
+                                targetPlayerId: tp.id,
+                                targetAllyUid: ally.uid,
+                              });
+                              setPendingPlayerChoice(null);
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-teal-600/85 hover:bg-teal-500 border border-teal-300/70 text-xs font-black text-white cursor-pointer"
+                          >
+                            💚 Aliat: {aInfo?.name ?? ally.code} ({aRem}/{aMax} PV)
+                            {players.length > 1 ? ` · ${tp.name}` : ""}
+                          </button>
+                        );
+                      })
+                  )}
+              </div>
+            </div>
+          )}
+
+          {/* EVENT FRIENDLY TARGET BANNER (First Aid heal, Explosive Arrow / Spray Fire player AoE!) */}
+          {state.pendingFriendlyTarget && (
+            <div className="sticky top-0 z-20 rounded-2xl border-2 border-emerald-400 bg-emerald-950/95 p-3.5 shadow-2xl backdrop-blur-md space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-black text-white">
+                  {state.pendingFriendlyTarget.kind === "heal"
+                    ? `💚 ${state.pendingFriendlyTarget.cardName} (+${state.pendingFriendlyTarget.amount} PV) — Tria quin personatge curar:`
+                    : `💥 ${state.pendingFriendlyTarget.cardName} (${state.pendingFriendlyTarget.amount} dany al Vilà i sequaços d'un jugador) — Tria jugador:`}
+                </span>
+                <button
+                  onClick={() => onDispatch({ type: "CANCEL_FRIENDLY_TARGET" })}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-800 text-xs font-bold text-slate-200 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" /> Ometre
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {players.map((tp) => {
+                  const tpCard = catalog.byCode.get(
+                    tp.isAlterEgo ? tp.alterEgoCode : tp.heroCode
+                  );
+                  return (
+                    <button
+                      key={tp.id}
+                      onClick={() =>
+                        onDispatch({
+                          type: "RESOLVE_FRIENDLY_TARGET",
+                          targetKind: "player",
+                          targetPlayerId: tp.id,
+                        })
+                      }
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-black text-white cursor-pointer ${
+                        state.pendingFriendlyTarget!.kind === "heal"
+                          ? "bg-emerald-600/85 hover:bg-emerald-500 border-emerald-300/70"
+                          : "bg-orange-600/85 hover:bg-orange-500 border-orange-300/70"
+                      }`}
+                    >
+                      👤 {tp.name} ({tpCard?.name ?? "Heroi"})
+                      {state.pendingFriendlyTarget!.kind === "heal"
+                        ? ` · ${tp.hp}/${tp.maxHp} PV`
+                        : ` · ${tp.engagedMinions.length} sequaç(os)`}
+                    </button>
+                  );
+                })}
+                {state.pendingFriendlyTarget.kind === "heal" &&
+                  state.pendingFriendlyTarget.allowAllies &&
+                  players.flatMap((tp) =>
+                    tp.playArea
+                      .filter(
+                        (c) => catalog.byCode.get(c.code)?.type_code === "ally" && c.damage > 0
+                      )
+                      .map((ally) => {
+                        const aInfo = catalog.byCode.get(ally.code);
+                        const aMax = aInfo?.health ?? 2;
+                        const aRem = Math.max(0, aMax - ally.damage);
+                        return (
+                          <button
+                            key={ally.uid}
+                            onClick={() =>
+                              onDispatch({
+                                type: "RESOLVE_FRIENDLY_TARGET",
+                                targetKind: "ally",
+                                targetPlayerId: tp.id,
+                                targetAllyUid: ally.uid,
+                              })
+                            }
+                            className="px-3 py-1.5 rounded-xl bg-teal-600/85 hover:bg-teal-500 border border-teal-300/70 text-xs font-black text-white cursor-pointer"
+                          >
+                            💚 Aliat: {aInfo?.name ?? ally.code} ({aRem}/{aMax} PV)
+                            {players.length > 1 ? ` · ${tp.name}` : ""}
+                          </button>
+                        );
+                      })
+                  )}
               </div>
             </div>
           )}
@@ -1800,6 +1987,7 @@ export function GameTable({
               const eff = getEffectiveHeroStats(player, catalog);
               const idResAbility = getCardResourceAbility(idCard);
               const idCostAbility = getCardCostReductionAbility(idCard);
+              const idDrawAbility = getCardDrawAbility(idCard);
               const editable = canControl(player.id);
               const isFocused = player.id === controlledPlayer.id;
               const hpPct = player.maxHp > 0 ? Math.min(100, (player.hp / player.maxHp) * 100) : 0;
@@ -2151,6 +2339,44 @@ export function GameTable({
                                   {used
                                     ? `✓ Descompte usat`
                                     : `🏷️ ${costLbl} (${idCostAbility.hint})${needsPick ? " 👤" : ""}`}
+                                </button>
+                              );
+                            })()}
+                            {/* Identity Draw Ability button (Carol Danvers Commander: choose a player to draw 1!) */}
+                            {idDrawAbility && (() => {
+                              const used = Boolean(
+                                (idDrawAbility.oncePerRound && player.identityAbilityUsedThisRound) ||
+                                  (idDrawAbility.requiresExhaust && player.identityExhausted)
+                              );
+                              const needsPick = Boolean(
+                                idDrawAbility.canTargetAnyPlayer && players.length > 1
+                              );
+                              return (
+                                <button
+                                  disabled={used}
+                                  onClick={() => {
+                                    if (needsPick) {
+                                      setPendingPlayerChoice({
+                                        kind: "draw",
+                                        ownerPlayerId: player.id,
+                                        source: "identity",
+                                        cardName: idCard?.name ?? player.name,
+                                        effectLabel: `+${idDrawAbility.amount} Carta`,
+                                      });
+                                    } else {
+                                      onDispatch({
+                                        type: "USE_DRAW_ABILITY",
+                                        playerId: player.id,
+                                        source: "identity",
+                                      });
+                                    }
+                                  }}
+                                  className="w-full px-2 py-1 rounded-lg bg-indigo-500/25 hover:bg-indigo-500/45 disabled:opacity-40 disabled:cursor-not-allowed border border-indigo-400/60 text-[10px] font-black text-indigo-100 cursor-pointer"
+                                  title={`Habilitat de ${idCard?.name}: robar ${idDrawAbility.amount} carta${needsPick ? " (tria jugador)" : ""}`}
+                                >
+                                  {used
+                                    ? "✓ Habilitat usada"
+                                    : `🃏 +${idDrawAbility.amount} Carta${needsPick ? " 👤" : ""}`}
                                 </button>
                               );
                             })()}
@@ -2731,6 +2957,9 @@ export function GameTable({
                             const cMods = getCardStatModifiers(info);
                             const cRes = getCardResourceAbility(info);
                             const cCost = getCardCostReductionAbility(info);
+                            const cDraw = getCardDrawAbility(info);
+                            const cHeal = getCardHealAbility(info);
+                            const cAoe = getPlayerAoeDamageInfo(info);
                             const attachTargetKind = getUpgradeAttachmentTargetKind(info);
                             const modBadges: string[] = [];
                             if (cMods.thwart) modBadges.push(`${cMods.thwart > 0 ? "+" : ""}${cMods.thwart} INT`);
@@ -2918,9 +3147,9 @@ export function GameTable({
                                   </div>
                                 )}
 
-                                {/* Automatic 1-Click Resource / Cost Reduction Buttons (Web-Shooter, Quincarrier, Helicarrier...) */}
-                                {editable && (cRes || cCost) && (
-                                  <div className="flex items-center justify-center gap-1 flex-wrap max-w-[104px]">
+                                {/* Automatic 1-Click Resource / Cost / Draw / Heal / AoE Buttons */}
+                                {editable && (cRes || cCost || cDraw || cHeal || cAoe) && (
+                                  <div className="flex items-center justify-center gap-1 flex-wrap max-w-[116px]">
                                     {cRes && (() => {
                                       const iconMap = {
                                         energy: "⚡",
@@ -3030,6 +3259,141 @@ export function GameTable({
                                           }
                                         >
                                           {costLbl}{needsPick ? " 👤" : ""}
+                                        </button>
+                                      );
+                                    })()}
+                                    {cDraw && (() => {
+                                      const wrongForm =
+                                        (cDraw.formOnly === "hero" && player.isAlterEgo) ||
+                                        (cDraw.formOnly === "alter_ego" && !player.isAlterEgo);
+                                      const disabled = Boolean(
+                                        (cDraw.requiresExhaust && pc.exhausted) || wrongForm
+                                      );
+                                      const needsPick = Boolean(
+                                        cDraw.canTargetAnyPlayer && players.length > 1
+                                      );
+                                      return (
+                                        <button
+                                          disabled={disabled}
+                                          onClick={() => {
+                                            if (needsPick) {
+                                              setPendingPlayerChoice({
+                                                kind: "draw",
+                                                ownerPlayerId: player.id,
+                                                source: "playArea",
+                                                cardUid: pc.uid,
+                                                cardName: info?.name ?? pc.code,
+                                                effectLabel: `+${cDraw.amount} Carta`,
+                                              });
+                                            } else {
+                                              onDispatch({
+                                                type: "USE_DRAW_ABILITY",
+                                                playerId: player.id,
+                                                source: "playArea",
+                                                cardUid: pc.uid,
+                                              });
+                                            }
+                                          }}
+                                          className="px-1.5 py-0.5 rounded bg-indigo-500/30 hover:bg-indigo-500/55 disabled:opacity-35 disabled:cursor-not-allowed border border-indigo-400/60 text-[9px] font-black text-indigo-100 cursor-pointer"
+                                          title={`Robar ${cDraw.amount} carta${needsPick ? " (tria jugador)" : ""}`}
+                                        >
+                                          🃏 +{cDraw.amount}{needsPick ? " 👤" : ""}
+                                        </button>
+                                      );
+                                    })()}
+                                    {cHeal && (() => {
+                                      const wrongForm =
+                                        (cHeal.formOnly === "hero" && player.isAlterEgo) ||
+                                        (cHeal.formOnly === "alter_ego" && !player.isAlterEgo);
+                                      const disabled = Boolean(
+                                        (cHeal.requiresExhaust && pc.exhausted) ||
+                                          (cHeal.consumesUse && pc.counters <= 0) ||
+                                          wrongForm
+                                      );
+                                      const woundedAlliesCount = cHeal.allowAllies
+                                        ? players.reduce(
+                                            (acc, tp) =>
+                                              acc +
+                                              tp.playArea.filter(
+                                                (x) =>
+                                                  catalog.byCode.get(x.code)?.type_code === "ally" &&
+                                                  x.damage > 0
+                                              ).length,
+                                            0
+                                          )
+                                        : 0;
+                                      const needsPick = Boolean(
+                                        cHeal.canTargetAnyPlayer &&
+                                          (players.length > 1 || woundedAlliesCount > 0)
+                                      );
+                                      return (
+                                        <button
+                                          disabled={disabled}
+                                          onClick={() => {
+                                            if (needsPick) {
+                                              setPendingPlayerChoice({
+                                                kind: "heal",
+                                                ownerPlayerId: player.id,
+                                                source: "playArea",
+                                                cardUid: pc.uid,
+                                                cardName: info?.name ?? pc.code,
+                                                effectLabel: `+${cHeal.amount} PV`,
+                                                allowAllies: cHeal.allowAllies,
+                                                alterEgoOnly: cHeal.alterEgoOnly,
+                                              });
+                                            } else {
+                                              onDispatch({
+                                                type: "USE_HEAL_ABILITY",
+                                                playerId: player.id,
+                                                cardUid: pc.uid,
+                                                targetKind: "player",
+                                                targetPlayerId: player.id,
+                                              });
+                                            }
+                                          }}
+                                          className="px-1.5 py-0.5 rounded bg-emerald-500/30 hover:bg-emerald-500/55 disabled:opacity-35 disabled:cursor-not-allowed border border-emerald-400/60 text-[9px] font-black text-emerald-100 cursor-pointer"
+                                          title={`Curar +${cHeal.amount} PV${needsPick ? " (tria personatge)" : ""}`}
+                                        >
+                                          💚 +{cHeal.amount}{needsPick ? " 👤" : ""}
+                                        </button>
+                                      );
+                                    })()}
+                                    {cAoe && (() => {
+                                      const wrongForm =
+                                        (cAoe.formOnly === "hero" && player.isAlterEgo) ||
+                                        (cAoe.formOnly === "alter_ego" && !player.isAlterEgo);
+                                      const disabled = Boolean(
+                                        (cAoe.requiresExhaust && pc.exhausted) ||
+                                          (cAoe.consumesUse && pc.counters <= 0) ||
+                                          wrongForm
+                                      );
+                                      const needsPick = players.length > 1;
+                                      return (
+                                        <button
+                                          disabled={disabled}
+                                          onClick={() => {
+                                            if (needsPick) {
+                                              setPendingPlayerChoice({
+                                                kind: "player_aoe",
+                                                ownerPlayerId: player.id,
+                                                source: "playArea",
+                                                cardUid: pc.uid,
+                                                cardName: info?.name ?? pc.code,
+                                                effectLabel: `${cAoe.amount} dany AoE`,
+                                              });
+                                            } else {
+                                              onDispatch({
+                                                type: "USE_PLAYER_AOE_ABILITY",
+                                                playerId: player.id,
+                                                cardUid: pc.uid,
+                                                targetPlayerId: player.id,
+                                              });
+                                            }
+                                          }}
+                                          className="px-1.5 py-0.5 rounded bg-orange-500/30 hover:bg-orange-500/55 disabled:opacity-35 disabled:cursor-not-allowed border border-orange-400/60 text-[9px] font-black text-orange-100 cursor-pointer"
+                                          title={`Fer ${cAoe.amount} dany al Vilà i sequaços d'un jugador`}
+                                        >
+                                          💥 AoE {cAoe.amount}{needsPick ? " 👤" : ""}
                                         </button>
                                       );
                                     })()}
@@ -3426,14 +3790,27 @@ export function GameTable({
           const startPlayCard = (hc: CardInstance, info?: CardData) => {
             if (!info || info.type_code === "resource") return;
             const cost = Math.max(0, (info.cost ?? 0) - pendingDiscount);
+            const canGiveControl = canPlayUnderAnyPlayersControl(info) && players.length > 1;
             if (cost === 0 || currentPoolTotal >= cost) {
-              onDispatch({
-                type: "PAY_AND_PLAY_CARD",
-                playerId: controlledPlayer.id,
-                cardUid: hc.uid,
-                paymentCardUids: [],
-              });
-              setPendingPlay(null);
+              if (canGiveControl) {
+                setPendingPlayerChoice({
+                  kind: "play_under_control",
+                  ownerPlayerId: controlledPlayer.id,
+                  source: "hand",
+                  cardUid: hc.uid,
+                  cardName: info.name,
+                  effectLabel: "Posar en joc",
+                });
+                setPendingPlay(null);
+              } else {
+                onDispatch({
+                  type: "PAY_AND_PLAY_CARD",
+                  playerId: controlledPlayer.id,
+                  cardUid: hc.uid,
+                  paymentCardUids: [],
+                });
+                setPendingPlay(null);
+              }
             } else {
               setHandCollapsed(false);
               setPendingPlay({
@@ -3442,6 +3819,7 @@ export function GameTable({
                 paymentUids: [],
                 bonusResources: 0,
                 costDiscount: 0,
+                targetControlPlayerId: controlledPlayer.id,
               });
             }
           };
@@ -3533,6 +3911,36 @@ export function GameTable({
                     </div>
                   )}
 
+                  {players.length > 1 && canPlayUnderAnyPlayersControl(pendingTargetInfo) && (
+                    <div className="w-full flex flex-wrap items-center gap-1.5 pt-1 border-t border-amber-400/25">
+                      <span className="text-[10px] font-black uppercase text-sky-200">
+                        🛡️ Posar sota control de:
+                      </span>
+                      {players.map((tp) => {
+                        const sel =
+                          (activePending.targetControlPlayerId ?? controlledPlayer.id) === tp.id;
+                        return (
+                          <button
+                            key={tp.id}
+                            onClick={() =>
+                              setPendingPlay((p) =>
+                                p ? { ...p, targetControlPlayerId: tp.id } : null
+                              )
+                            }
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-black cursor-pointer border ${
+                              sel
+                                ? "bg-sky-500 text-slate-950 border-sky-200"
+                                : "bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-200"
+                            }`}
+                          >
+                            👤 {tp.name}
+                            {tp.id === controlledPlayer.id ? " (Tu)" : ""}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       onClick={() =>
@@ -3566,6 +3974,7 @@ export function GameTable({
                           paymentCardUids: activePending.paymentUids,
                           bonusResources: activePending.bonusResources,
                           costDiscount: activePending.costDiscount,
+                          targetControlPlayerId: activePending.targetControlPlayerId,
                         });
                         setPendingPlay(null);
                       }}
@@ -3581,6 +3990,7 @@ export function GameTable({
                           cardUid: activePending.cardUid,
                           paymentCardUids: [],
                           freePlay: true,
+                          targetControlPlayerId: activePending.targetControlPlayerId,
                         });
                         setPendingPlay(null);
                       }}

@@ -311,6 +311,21 @@ export interface PendingEventTargetState {
   note?: string;
 }
 
+export interface PendingFriendlyTargetState {
+  id: string;
+  actorPlayerId: string;
+  cardCode: string;
+  cardName: string;
+  kind: "heal" | "player_aoe" | "play_under_control";
+  amount: number;
+  allowAllies?: boolean;
+  alterEgoOnly?: boolean;
+  ranged?: boolean;
+  discardToughFirst?: boolean;
+  /** Used when a 0-cost "Play under any player's control" card is played directly in multiplayer */
+  playCardUid?: string;
+}
+
 export interface GameState {
   roomId: string;
   status: "lobby" | "playing";
@@ -328,6 +343,7 @@ export interface GameState {
   villain: VillainState | null;
   pendingActivation?: VillainActivationState | null;
   pendingEventTarget?: PendingEventTargetState | null;
+  pendingFriendlyTarget?: PendingFriendlyTargetState | null;
   lastRevealedEncounter?: RevealedEncounterAlert | null;
   pendingPrompt?: GamePromptAlert | null;
   pendingHandTrim?: string[];
