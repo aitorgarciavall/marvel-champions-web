@@ -77,3 +77,33 @@ Llistat viu de funcionalitats, regles del joc i millores. Revisa les propostes d
   - **Reductors de cost amb 1 clic**: botó directe **`-1 / -2 Cost`** (*Helitransporte*, *Steve Rogers*, *Concentración eficaz*, *Espíritu de equipo*, *Nakia Bahadir*, *Torre de los Vengadores*...) que descompta el cost automàticament de la següent carta que juguis.
 - [x] **100% d'imatges de tots els packs publicats i herois/Alter-Egos:** Afegides les imatges verificades de Hall of Heroes per a *Pietro Maximoff* (`14001b`), cares B de *La Sombra del Titán Loco*, *La luz al final del túnel*, *Sedición Sintezoide* i identitats d'*Elektra* i *Iron Fist* (`4.641 / 4.701` cartes, `98,72%`).
 - [x] **Redisseny estètic estil Còmic Marvel:** Tipografies de còmic (`Bangers` + `Comic Neue`), vinyetes no paral·leles amb vores negres gruixudes i irregulars entintades amb filtre SVG, ombres dures en tinta negra, colors vistosos i trames *Halftone* (punts Ben-Day).
+- [x] **Finestra d'Interrupció en revelar Perfídies/Encontres (esdeveniments a la mà) + Efectes segons forma (Heroi/Alter-Ego):** Permet jugar *Sentido arácnido mejorado*, *¡Poneos detrás de mí!*, *Alterar la realidad*, *Metaconocimiento*, *Orden y caos*, *Sugestión telepática*... directament dins el modal d'encontre revelat, i separa correctament les clàusules `(Heroi)` vs `(Alter-Ego)` a *Estampida*, *Asalto*, *Avance*, etc.
+
+---
+
+## Onada 4 — Interaccions, Interrupcions, Respostes i Flux Jugar→Pagar *(Completada ✅)*
+
+Tots els punts de l'auditoria sobre les 1.807 cartes úniques de jugador + la millora de flux de pagament oficial (*Play-then-Pay*) estan implementats al motor i a la interfície:
+
+### Prioritat Alta — Finestres de Combat i Encontres
+- [x] **E1. Interrupcions en iniciar-se un Atac del Vilà:** `VillainActivationBanner` detecta automàticament habilitats d'inici d'atac com **Spiderman (*Sentido arácnido*)** i ofereix el botó ràpid d'1 clic **`🕷️ Sentido arácnido (+1 carta)`**.
+- [x] **E2. Interrupcions de Prevenció de Dany en rebre un atac:** `VillainActivationBanner` ofereix una caixa d'interrupció per jugar/activar cartes com **Voltereta hacia atrás** (evita tot el dany), *Bloqueo de escudo*, *Barrera de energía*, *Postura defensiva*, etc., amb pagament en línia si tenen cost.
+- [x] **E3. Cancel·lació d'Encontres des de cartes en joc (Aliats i Millores):** `RevealedEncounterModal` detecta tant esdeveniments a la mà com cartes a `playArea` (**Viuda Negra** aliat, *Gancho de escalada*, *Tácticas de infiltración*, *Salvaguardia cósmica*, *Cucos de Stepford*...) esgotant-les o descartant-les segons el seu text.
+- [x] **E4. Interrupcions en revelar cartes d'Impuls ★:** Quan es revelen cartes d'impuls dins `VillainActivationBanner`, s'ofereixen les interrupcions de cancel·lació d'Impuls (*Ataque preventivo*, *Combate acrobático*, *Objetivo fijado*, *Estrella del Norte*...).
+- [x] **E5. Interrupcions en Conspiració / Col·locar Amenaça:** Dins el banner de conspiració s'ofereixen d'1 clic cartes de reducció/prevenció d'amenaça (*Emergencia*, *Una gran responsabilidad*, *Jennifer Walters*, *Contraespionaje*, *Tempus*...).
+- [x] **E6. Respostes «Després de defensar»:** En resoldre una defensa d'Heroi, apareix el `QuickResponseToast` amb botons ràpids per a **Contragolpe**, **Indómito**, **Imperturbable** i **Armadura electrostática**.
+
+### Prioritat Mitjana — Vinculacions i Respostes de Tauler
+- [x] **E7. Millores vinculables a Enemics, Sequaços o Plans:** Suport complet per vincular **Rastreador arácnido**, **Envuelto en telaraña**, **Seguimiento**, **Vigilancia discreta** (`+4` llindar automàtic al Pla Principal), etc. Mostra xips `📎` sobre l'objectiu, cancel·la automàticament l'atac del vilà si porta *Envuelto en telaraña* (i l'atordeix!), i dispara els efectes en derrotar sequaços/plans.
+- [x] **E8. Respostes en derrotar un Sequaç o Pla Secundari:** Dispara `QuickResponseToast` (o auto-prepara *Graymalkin*) en derrotar sequaços o plans secundaris si tens **Sala de interrogatorios**, **Salón de los Héroes**, **Investigador sagaz**, **Rastreador arácnido** o **Seguimiento**.
+- [x] **E9. Efectes d'entrada d'Aliats:** Dispara `QuickResponseToast` en jugar aliats amb efecte d'entrada (**Nick Furia** amb les 3 opcions, **Pájaro Burlón**, **María Hill**, **Spiderwoman**...).
+
+### Prioritat Baixa — Activadors d'Accions Bàsiques, Canvis de Forma, Sinergies i Recursos
+- [x] **E10. Interrupcions / Respostes en usar un Atribut Bàsic:** **Mercurio** es prepara automàticament 1 cop per fase després d'usar un atribut bàsic; **Fuerza sobrehumana** i **Fuerza bruta** es descarten automàticament després d'un atac bàsic (atordint l'objectiu en el cas de *Fuerza sobrehumana*).
+- [x] **E11. Respostes i Obligacions en canviar de forma Heroi ↔ Alter-Ego:** Descart obligatori automàtic de *Furia desatada*, *History with the Hand* i *Ice Slide* en passar a Alter-Ego, i prompt de *Perseverancia* en passar a Heroi.
+- [x] **E12. Sinergies directes amb personatges concrets:** Helper `isNamedCharacterInPlay` + indicadors visuals de sinergia (*Pietro Maximoff* / *Wanda Maximoff*) juntament amb les cartes *Aliança (Team-Up)*.
+- [x] **E13. Cartes de Recurs condicionals, variables i Flux Oficial «Jugar → Pagar»:**
+  - **Flux Jugar → Pagar (sense botó «Rec» previ):** Eliminat el botó `Rec` / `Recurs (+1)` de les cartes de la mà per seguir fidelment el reglament oficial de Marvel Champions. Ara sempre cliques **«Jugar»** primer i pagues seleccionant cartes de la mà (amb avaluació exacta `×2!`, `×3!`, variables i restriccions) o clicant els **generadors de taula / identitat en 1 clic** directament dins la barra de pagament!
+  - **Doble recurs per TRET corregit:** *El poder de la mente* (`[[Psiónico]]` ×2) i *El poder del vuelo* (`[[Aéreo]]` ×2).
+  - **Recursos variables:** *Todos juntos / Band Together* (aliats, màx. 3), *Secuencia de entrenamiento / Montage* (`+⏩`, màx. 3), *Confianza / Autocontrol / Instinto de Supervivencia* (`'Pool` ×2/×3 segons dany) i *The Defenders* (màx. 4).
+  - **Restriccions i efectes en gastar:** *Fuerza ilimitada* bloquejada en Alter-Ego, i prompts automàtics d'efecte en gastar *Audacia*, *Determinación*, *Preservación*, *Innovación*, *Genialidad*, *Energía agresiva/defensiva*, etc.

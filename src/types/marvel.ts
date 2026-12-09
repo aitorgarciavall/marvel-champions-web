@@ -73,6 +73,8 @@ export interface CardInstance {
   counters: number;
   status: StatusTokens;
   ownerId?: string;
+  attachedToKind?: "villain" | "minion" | "sideScheme" | "mainScheme";
+  attachedToUid?: string;
 }
 
 export type PlayerAspect = "justice" | "aggression" | "leadership" | "protection" | "pool";
@@ -135,6 +137,7 @@ export interface PlayerState {
   areaLabel?: string; // Epic / Kang split area label ("Àrea A", "Àrea B"...)
   flippedThisRound: boolean;
   identityAbilityUsedThisRound?: boolean; // e.g., Peter Parker (+1 mental), Venom (+1 wild), Steve Rogers (-1 ally)
+  basicReadyUsedThisPhase?: boolean; // e.g., Quicksilver (ready once per phase after basic power)
   nextCardCostDiscount?: number; // pending cost discount from Helicarrier, Deft Focus, Steve Rogers, etc.
   nemesisTriggered?: boolean;
   identityExhausted: boolean;
@@ -218,6 +221,48 @@ export interface VillainActivationState {
   defenderPlayerId?: string;
   defenderAllyUid?: string;
   extraModifier: number; // manual +/- adjustment for attachments/cards
+  preventAllDamage?: boolean; // Backflip, Shield Block...
+  damageReduction?: number; // Defensive Stance (-3), Energy Barrier (-1)...
+  threatReduction?: number; // Emergency (-1), Jennifer Walters (-1), Great Responsibility...
+  boostCancelledUids?: string[]; // Preemptive Strike, Attacrobatics, Northstar...
+  attackInterruptUsed?: boolean; // Spider-Man Spider-Sense (+1 card)...
+}
+
+export interface GamePromptOption {
+  id: string;
+  label: string;
+  cardCode?: string;
+  cardUid?: string;
+  playerId: string;
+  effect:
+    | "draw_1"
+    | "draw_3"
+    | "draw_all_1"
+    | "ready_hero"
+    | "stun_villain"
+    | "confuse_villain"
+    | "damage_villain_1"
+    | "damage_villain_4"
+    | "counter_punch"
+    | "remove_threat_1"
+    | "remove_threat_2"
+    | "remove_threat_3"
+    | "heal_hero_1"
+    | "tough_hero"
+    | "discard_card"
+    | "exhaust_and_draw"
+    | "exhaust_and_thwart_1"
+    | "info_only";
+  source?: "hand" | "playArea" | "identity";
+  cost?: number;
+}
+
+export interface GamePromptAlert {
+  id: string;
+  title: string;
+  subtitle: string;
+  tone: "defense" | "defeat" | "ally" | "flip" | "resource";
+  options: GamePromptOption[];
 }
 
 export interface RevealedEncounterAlert {
@@ -261,6 +306,7 @@ export interface GameState {
   villain: VillainState | null;
   pendingActivation?: VillainActivationState | null;
   lastRevealedEncounter?: RevealedEncounterAlert | null;
+  pendingPrompt?: GamePromptAlert | null;
   pendingHandTrim?: string[];
   log: GameLogEntry[];
   updatedAt: number;

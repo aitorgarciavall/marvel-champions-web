@@ -456,30 +456,160 @@ export function getCardResources(card?: CardData): CardResourceCount {
   return { energy, physical, mental, wild, total: energy + physical + mental + wild };
 }
 
+export interface ResourceEvalContext {
+  allyCount?: number;
+  accelerationTokens?: number;
+  heroDamageTaken?: number;
+  defenderCharacterCount?: number;
+  isAlterEgo?: boolean;
+}
+
 /**
  * Calculates how many resources `paymentCard` generates when paying for `targetCard`.
- * Handles double-resource cards (Energy, Genius, Strength, Vibranium) AND
- * "The Power of Justice/Aggression/Leadership/Protection/All of Us" aspect doubling!
+ * Handles ALL 50 resource cards in Marvel Champions (E13):
+ * - Double-resource basics (Energy, Genius, Strength, Vibranium)
+ * - "The Power of Justice/Aggression/Leadership/Protection" (aspect x2)
+ * - "The Power in All of Us" (basic x2)
+ * - "The Power of the Mind" ([[PSIONIC]] x2) & "The Power of Flight" ([[AERIAL]] x2)
+ * - Variable resources: Band Together (ally count, max 3), Montage (+acceleration, max 3),
+ *   'Pool Self Confidence/Control/Preservation (x2 if <5 dmg, x3 if 0 dmg), The Defenders (max 4)
+ * - Form restriction: Limitless Strength (Hero form only)
  */
 export function getResourceValueForTarget(
   paymentCard?: CardData,
-  targetCard?: CardData
-): { count: number; doubledByAspect: boolean } {
+  targetCard?: CardData,
+  ctx?: ResourceEvalContext
+): { count: number; doubledByAspect: boolean; bonusLabel?: string; blockedReason?: string } {
   const base = getCardResources(paymentCard);
-  if (!paymentCard || !targetCard) {
-    return { count: base.total, doubledByAspect: false };
+  if (!paymentCard) {
+    return { count: 0, doubledByAspect: false };
   }
+
   const realName = (paymentCard.real_name || paymentCard.name).toLowerCase();
+  const targetTraits = `${targetCard?.real_traits ?? ""} ${targetCard?.traits ?? ""}`;
+
+  // Limitless Strength (10007): Spend only in hero form
+  if (realName === "limitless strength" && ctx?.isAlterEgo) {
+    return {
+      count: 0,
+      doubledByAspect: false,
+      blockedReason: "Només en forma d'Heroi",
+    };
+  }
+
+  // Trait-based double resources (MUST check BEFORE aspect-based!)
+  if (realName === "the power of the mind") {
+    const isPsionic = /\bpsionic|psi[oó]nic/i.test(targetTraits);
+    return {
+      count: isPsionic ? base.total * 2 : base.total,
+      doubledByAspect: isPsionic,
+      bonusLabel: isPsionic ? "×2 Psiónic!" : undefined,
+    };
+  }
+  if (realName === "the power of flight") {
+    const isAerial = /\baerial|a[eé]reo/i.test(targetTraits);
+    return {
+      count: isAerial ? base.total * 2 : base.total,
+      doubledByAspect: isAerial,
+      bonusLabel: isAerial ? "×2 Aeri!" : undefined,
+    };
+  }
+
+  // Aspect-based "The Power of [Aspect]"
   const isPowerOfAspect =
+    Boolean(targetCard) &&
     realName.startsWith("the power of ") &&
-    paymentCard.faction_code === targetCard.faction_code;
+    paymentCard.faction_code !== "basic" &&
+    paymentCard.faction_code === targetCard!.faction_code;
   const isPowerInAll =
-    realName === "the power in all of us" && targetCard.faction_code === "basic";
+    Boolean(targetCard) &&
+    realName === "the power in all of us" &&
+    targetCard!.faction_code === "basic";
 
   if ((isPowerOfAspect || isPowerInAll) && base.total > 0) {
-    return { count: base.total * 2, doubledByAspect: true };
+    return { count: base.total * 2, doubledByAspect: true, bonusLabel: "×2!" };
   }
+
+  // Band Together (21018): 1 wild per ally you control (max 3)
+  if (realName === "band together") {
+    const count = Math.min(3, Math.max(0, ctx?.allyCount ?? 1));
+    return {
+      count,
+      doubledByAspect: count >= 2,
+      bonusLabel: `${count} aliats`,
+    };
+  }
+
+  // Montage (44007): base + 1 wild per acceleration token (max +3)
+  if (realName === "montage") {
+    const extra = Math.min(3, Math.max(0, ctx?.accelerationTokens ?? 0));
+    const count = Math.max(1, base.total) + extra;
+    return {
+      count,
+      doubledByAspect: extra > 0,
+      bonusLabel: extra > 0 ? `+${extra} ⏩` : undefined,
+    };
+  }
+
+  // 'Pool resource cards (Self Confidence / Self Control / Self Preservation): x2 if <5 dmg, x3 if 0 dmg
+  if (
+    realName === "self confidence" ||
+    realName === "self control" ||
+    realName === "self preservation"
+  ) {
+    const dmg = ctx?.heroDamageTaken ?? 0;
+    if (dmg === 0) {
+      return { count: base.total * 3, doubledByAspect: true, bonusLabel: "×3 (0 dany)!" };
+    }
+    if (dmg < 5) {
+      return { count: base.total * 2, doubledByAspect: true, bonusLabel: "×2 (<5 dany)!" };
+    }
+    return { count: base.total, doubledByAspect: false };
+  }
+
+  // The Defenders (64033): 1 physical per Defender character (max 4)
+  if (realName === "the defenders") {
+    const count = Math.min(4, Math.max(1, ctx?.defenderCharacterCount ?? 1));
+    return {
+      count,
+      doubledByAspect: count >= 2,
+      bonusLabel: `${count} Def.`,
+    };
+  }
+
   return { count: base.total, doubledByAspect: false };
+}
+
+/**
+ * E13: Returns automatic bonus effect when a special resource card is spent!
+ */
+export function getResourceSpendEffect(
+  card?: CardData
+):
+  | {
+      kind: "damage_villain_1" | "remove_threat_1" | "heal_hero_1" | "heal_ally_1" | "draw_1" | "hint";
+      label: string;
+    }
+  | null {
+  if (!card || card.type_code !== "resource") return null;
+  const rn = (card.real_name || card.name).toLowerCase();
+  if (rn === "audacity") return { kind: "damage_villain_1", label: "Audacia: -1 PV al Vilà" };
+  if (rn === "determination") return { kind: "remove_threat_1", label: "Determinación: -1 amenaça al Pla Principal" };
+  if (rn === "preservation") return { kind: "heal_hero_1", label: "Preservación: +1 PV a l'Heroi" };
+  if (rn === "innovation") return { kind: "heal_ally_1", label: "Innovación: +1 PV a un Aliat" };
+  if (rn === "stroke of genius") return { kind: "draw_1", label: "Genialidad: +1 carta i +1 progrés" };
+  if (
+    rn === "aggressive energy" ||
+    rn === "defensive energy" ||
+    rn === "passion for justice" ||
+    rn === "effective leadership" ||
+    rn === "pym particles" ||
+    rn === "molecular acceleration" ||
+    rn === "avian anatomy"
+  ) {
+    return { kind: "hint", label: `${card.name}: recorda aplicar el seu efecte de recurs!` };
+  }
+  return null;
 }
 
 export function hasGuardKeyword(card?: CardData): boolean {
@@ -670,36 +800,224 @@ export function getEncounterTriggeredActivation(
 }
 
 /**
- * Checks if a player card (e.g. Enhanced Spider-Sense, Get Behind Me!, Warp Reality,
- * Metaknowledge, Order and Chaos, Telepathic Suggestion...) can be played as an Interrupt
- * to cancel a just-revealed encounter card!
+ * E3: Checks if a player card (EVENT in hand OR ALLY/UPGRADE/SUPPORT in play!)
+ * can cancel a just-revealed encounter card (Enhanced Spider-Sense, Get Behind Me!,
+ * Black Widow ally, Grappling Hook, Spycraft, Cosmic Ward, Stepford Cuckoos...).
  */
 export function canCardCancelRevealedEncounter(
   playerCard: CardData | undefined,
   encounterCard: CardData | undefined,
-  playerIsAlterEgo: boolean
-): boolean {
-  if (!playerCard || !encounterCard) return false;
-  if (playerCard.type_code !== "event") return false;
-  const en = stripHtmlKeepIcons(playerCard.real_text || "");
-  if (!en) return false;
+  playerIsAlterEgo: boolean,
+  source: "hand" | "playArea" = "hand"
+): {
+  canCancel: boolean;
+  requiresExhaust?: boolean;
+  discardsSelf?: boolean;
+  extraCost?: number;
+  cancelsWholeCard?: boolean;
+} {
+  const no = { canCancel: false };
+  if (!playerCard || !encounterCard) return no;
 
-  // Must be an Interrupt that cancels a revealed encounter or treachery
-  if (!/\bInterrupt\b/i.test(en) || !/\bcancel\b/i.test(en)) return false;
-
-  // Form restriction (Hero Interrupt requires Hero form; Alter-Ego Interrupt requires Alter-Ego)
-  if (/\bHero Interrupt\b/i.test(en) && playerIsAlterEgo) return false;
-  if (/\bAlter-Ego Interrupt\b/i.test(en) && !playerIsAlterEgo) return false;
-
-  const isTreacheryOnly =
-    /when a treachery card is revealed/i.test(en) &&
-    !/when an encounter card is revealed|when you reveal a card from the encounter deck/i.test(en);
-
-  if (isTreacheryOnly) {
-    return encounterCard.type_code === "treachery";
+  if (source === "hand" && playerCard.type_code !== "event") return no;
+  if (
+    source === "playArea" &&
+    !["ally", "upgrade", "support"].includes(playerCard.type_code)
+  ) {
+    return no;
   }
 
-  return /when (?:an encounter|a) card is revealed|when you reveal a card from the encounter deck/i.test(
+  const en = stripHtmlKeepIcons(playerCard.real_text || "");
+  if (!en) return no;
+
+  if (!/\bInterrupt\b/i.test(en) || !/\bcancel\b/i.test(en)) return no;
+
+  if (/\bHero Interrupt\b/i.test(en) && playerIsAlterEgo) return no;
+  if (/\bAlter-Ego Interrupt\b/i.test(en) && !playerIsAlterEgo) return no;
+
+  // Exclude boost-only interrupts (handled separately in E4)
+  if (/when a boost card is turned faceup/i.test(en) && !/when (?:a treachery|an encounter|a card) is revealed/i.test(en)) {
+    return no;
+  }
+  // Exclude scheme-only interrupts like Tempus (handled in E5)
+  if (/when the villain would scheme/i.test(en)) return no;
+
+  const isTreacheryOnly =
+    /when (?:a treachery|you reveal a treachery)/i.test(en) &&
+    !/when (?:an encounter|a card) is revealed|when you reveal an encounter card/i.test(en);
+
+  if (isTreacheryOnly && encounterCard.type_code !== "treachery") return no;
+
+  const isMinionOnly = /when you reveal a non-\[\[ELITE\]\] minion/i.test(en);
+  if (isMinionOnly && encounterCard.type_code !== "minion") return no;
+
+  const matchesReveal =
+    /when (?:a treachery|an encounter|a) card is revealed|when you reveal (?:a treachery|an encounter|a card|a non-\[\[ELITE\]\] minion)|when a player reveals a treachery/i.test(
+      en
+    );
+  if (!matchesReveal) return no;
+
+  const requiresExhaust = source === "playArea" && /\bexhaust\b/i.test(en);
+  const discardsSelf =
+    source === "playArea" &&
+    /\bdiscard\s+(?:this card|Grappling Hook|Spycraft|Cosmic Ward|Lucky Break|Intelligence Analysis)/i.test(
+      en
+    );
+  const extraCost =
+    source === "playArea" && /spend a \[(?:mental|energy|physical|wild)\] resource/i.test(en)
+      ? 1
+      : 0;
+  const cancelsWholeCard =
+    /cancel (?:all of its effects|the effects of that (?:card|treachery)) and discard it/i.test(en);
+
+  return {
+    canCancel: true,
+    requiresExhaust,
+    discardsSelf,
+    extraCost,
+    cancelsWholeCard,
+  };
+}
+
+// ============================================================================
+// E1, E2, E4, E5, E6, E7, E8, E9, E10, E11 — COMBAT & TABLETOP INTERACTIONS
+// ============================================================================
+
+/** E1: Detects "When the villain initiates an attack against you" (e.g. Spider-Man 01001a Spider-Sense!) */
+export function hasVillainAttackDrawInterrupt(card?: CardData): boolean {
+  if (!card) return false;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  return /when the villain initiates an attack against you.*draw 1 card/i.test(en);
+}
+
+/** E2: Detects cards in hand or playArea that prevent/reduce attack damage (Backflip, Shield Block, Energy Barrier, Defensive Stance...) */
+export function getDamagePreventionInfo(
+  card: CardData | undefined,
+  source: "hand" | "playArea",
+  isAlterEgo: boolean
+): {
+  preventAll: boolean;
+  amount: number;
+  cost: number;
+  requiresExhaust: boolean;
+  discardsSelf: boolean;
+  consumesUse: boolean;
+} | null {
+  if (!card) return null;
+  if (source === "hand" && card.type_code !== "event") return null;
+  if (source === "playArea" && !["upgrade", "support"].includes(card.type_code)) return null;
+
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  if (!en || !/\bInterrupt\b/i.test(en)) return null;
+  if (/\bHero Interrupt\b/i.test(en) && isAlterEgo) return null;
+  if (!/prevent (?:all of that|all|that|\d+) damage|take no damage/i.test(en)) return null;
+  if (!/(?:would take|take any amount of) damage|from an attack/i.test(en)) return null;
+
+  const preventAll = /prevent all(?: of that)? damage/i.test(en);
+  const amtMatch = en.match(/prevent (\d+) (?:of that )?damage/i);
+  const amount = preventAll ? 99 : amtMatch ? parseInt(amtMatch[1], 10) : 2;
+  const requiresExhaust = source === "playArea" && /\bexhaust\b/i.test(en);
+  const consumesUse =
+    source === "playArea" && /remove 1 .*? counter/i.test(en) && getUsesCount(card) > 0;
+  const discardsSelf =
+    source === "playArea" &&
+    /\bdiscard\s+(?:this card|Defensive Stance|Energy Barrier)/i.test(en) &&
+    !consumesUse;
+
+  return {
+    preventAll,
+    amount,
+    cost: source === "hand" ? card.cost ?? 0 : 0,
+    requiresExhaust,
+    discardsSelf,
+    consumesUse,
+  };
+}
+
+/** E4: Detects cards that cancel boost icons/abilities when a boost card is turned faceup */
+export function canCardCancelBoost(
+  card: CardData | undefined,
+  source: "hand" | "playArea",
+  isAlterEgo: boolean
+): { cost: number; requiresExhaust: boolean; discardsSelf: boolean; dealsBackDamage: boolean } | null {
+  if (!card) return null;
+  if (source === "hand" && card.type_code !== "event") return null;
+  if (source === "playArea" && !["upgrade", "support", "ally"].includes(card.type_code)) return null;
+
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  if (!en) return null;
+  if (/\bHero (?:Interrupt|Response)\b/i.test(en) && isAlterEgo) return null;
+  if (!/boost card is turned faceup/i.test(en) || !/\bcancel\b/i.test(en)) return null;
+
+  return {
+    cost: source === "hand" ? card.cost ?? 0 : 0,
+    requiresExhaust: source === "playArea" && /\bexhaust\b/i.test(en),
+    discardsSelf: source === "playArea" && /\bdiscard\b/i.test(en),
+    dealsBackDamage: /deal 1 damage to the attacking enemy for each boost icon/i.test(en),
+  };
+}
+
+/** E5: Detects cards that reduce or prevent threat during a Villain Scheme (Emergency, Great Responsibility, Jennifer Walters, Tempus...) */
+export function getSchemePreventionInfo(
+  card: CardData | undefined,
+  source: "hand" | "playArea" | "identity",
+  isAlterEgo: boolean
+): {
+  amount: number;
+  preventAll: boolean;
+  takeDamageInstead: boolean;
+  cost: number;
+  discardsSelf: boolean;
+  oncePerRound: boolean;
+} | null {
+  if (!card) return null;
+  if (source === "hand" && card.type_code !== "event") return null;
+  if (source === "playArea" && !["upgrade", "support", "ally"].includes(card.type_code)) return null;
+  if (source === "identity" && !["hero", "alter_ego"].includes(card.type_code)) return null;
+
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  if (!en || !/\bInterrupt\b/i.test(en)) return null;
+  if (/\bHero Interrupt\b/i.test(en) && isAlterEgo) return null;
+  if (/\bAlter-Ego Interrupt\b/i.test(en) && !isAlterEgo) return null;
+
+  if (!/(?:when the villain schemes|when (?:any amount of )?threat would be placed|when the villain would scheme)/i.test(en)) {
+    return null;
+  }
+
+  const preventAll = /cancel that activation|prevent all of that threat/i.test(en);
+  const takeDamageInstead = /take damage equal to the amount of threat/i.test(en);
+  const amtMatch = en.match(/(?:reduce the amount of threat placed by|prevent) (\d+)/i);
+  const amount = preventAll || takeDamageInstead ? 99 : amtMatch ? parseInt(amtMatch[1], 10) : 1;
+
+  return {
+    amount,
+    preventAll: preventAll || takeDamageInstead,
+    takeDamageInstead,
+    cost: source === "hand" ? card.cost ?? 0 : 0,
+    discardsSelf: source === "playArea" && /\bdiscard\b/i.test(en),
+    oncePerRound: /limit once per round/i.test(en),
+  };
+}
+
+/** E7: Detects player upgrades that attach to enemies, minions, side schemes or main scheme */
+export function getUpgradeAttachmentTargetKind(
+  card?: CardData
+): "minion" | "enemy" | "sideScheme" | "mainScheme" | null {
+  if (!card || card.type_code !== "upgrade") return null;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  if (!en) return null;
+  if (/attach to the main scheme/i.test(en)) return "mainScheme";
+  if (/attach to a side scheme/i.test(en)) return "sideScheme";
+  if (/attach to a minion/i.test(en)) return "minion";
+  if (/attach to an enemy|attach to the villain/i.test(en)) return "enemy";
+  return null;
+}
+
+/** E11: Detects upgrades that must be discarded upon changing to Alter-Ego (Boundless Rage, History with the Hand, Ice Slide) */
+export function shouldDiscardOnFlipToAlterEgo(card?: CardData): boolean {
+  if (!card || card.type_code !== "upgrade") return false;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  return /forced response:\s*after you change (?:form|to alter-ego form),\s*discard this card/i.test(
     en
   );
 }

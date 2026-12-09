@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   FileWarning,
 } from "lucide-react";
-import type { PlayerState, RevealedEncounterAlert } from "@/types/marvel";
+import type { GameState, PlayerState, RevealedEncounterAlert } from "@/types/marvel";
 import {
   canCardCancelRevealedEncounter,
   cleanCardText,
@@ -20,10 +20,11 @@ import {
   getResourceValueForTarget,
   type CardCatalogIndex,
 } from "@/lib/cards";
-import { poolTotal } from "@/lib/gameEngine";
+import { buildResourceEvalContext, poolTotal } from "@/lib/gameEngine";
 
 interface RevealedEncounterModalProps {
   alert: RevealedEncounterAlert | null | undefined;
+  state: GameState;
   catalog: CardCatalogIndex;
   players: PlayerState[];
   controlledPlayerId: string;
@@ -36,6 +37,7 @@ interface RevealedEncounterModalProps {
   onTriggerVillainScheme: (playerId: string) => void;
   onCancelWithInterrupt: (payload: {
     actorPlayerId: string;
+    source: "hand" | "playArea";
     interruptCardUid: string;
     paymentCardUids: string[];
     bonusResources: number;
@@ -45,6 +47,7 @@ interface RevealedEncounterModalProps {
 
 export function RevealedEncounterModal({
   alert,
+  state,
   catalog,
   players,
   controlledPlayerId,
@@ -88,31 +91,56 @@ export function RevealedEncounterModal({
         ...players.filter((p) => p.id !== controlledPlayerId),
       ];
 
-  const availableInterrupts = candidatePlayers.flatMap((p) =>
-    p.hand
-      .map((hc) => ({ player: p, inst: hc, info: catalog.byCode.get(hc.code) }))
-      .filter(({ info }) => canCardCancelRevealedEncounter(info, card, p.isAlterEgo))
-  );
+  // E3: Find eligible Interrupt cards BOTH in hand (events) AND in playArea (Black Widow ally, Grappling Hook, Spycraft...)
+  const availableInterrupts = candidatePlayers.flatMap((p) => [
+    ...p.hand
+      .map((hc) => {
+        const info = catalog.byCode.get(hc.code);
+        const meta = canCardCancelRevealedEncounter(info, card, p.isAlterEgo, "hand");
+        return meta.canCancel
+          ? { player: p, source: "hand" as const, inst: hc, info, meta }
+          : null;
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x)),
+    ...p.playArea
+      .map((pc) => {
+        const info = catalog.byCode.get(pc.code);
+        const meta = canCardCancelRevealedEncounter(info, card, p.isAlterEgo, "playArea");
+        if (!meta.canCancel) return null;
+        if (meta.requiresExhaust && pc.exhausted) return null;
+        return { player: p, source: "playArea" as const, inst: pc, info, meta };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x)),
+  ]);
 
-  // Auto-select the first available interrupt when there is one
   const activeInterrupt =
     availableInterrupts.find(
-      (x) => `${x.player.id}:${x.inst.uid}` === selectedInterruptKey
+      (x) => `${x.player.id}:${x.source}:${x.inst.uid}` === selectedInterruptKey
     ) ?? availableInterrupts[0];
 
+  const interruptBaseCost =
+    activeInterrupt?.source === "hand"
+      ? activeInterrupt.info?.cost ?? 0
+      : activeInterrupt?.meta.extraCost ?? 0;
   const interruptCost = activeInterrupt?.info
     ? Math.max(
         0,
-        (activeInterrupt.info.cost ?? 0) - (activeInterrupt.player.nextCardCostDiscount ?? 0)
+        interruptBaseCost -
+          (activeInterrupt.source === "hand"
+            ? activeInterrupt.player.nextCardCostDiscount ?? 0
+            : 0)
       )
     : 0;
+  const interruptResCtx = activeInterrupt
+    ? buildResourceEvalContext(state, activeInterrupt.player, catalog)
+    : undefined;
   const interruptPool = activeInterrupt ? poolTotal(activeInterrupt.player.resourcePool) : 0;
   const selectedPayTotal = activeInterrupt
     ? paymentUids.reduce((sum, u) => {
         const inst = activeInterrupt.player.hand.find((c) => c.uid === u);
         if (!inst) return sum;
         const pInfo = catalog.byCode.get(inst.code);
-        return sum + getResourceValueForTarget(pInfo, activeInterrupt.info).count;
+        return sum + getResourceValueForTarget(pInfo, activeInterrupt.info, interruptResCtx).count;
       }, 0)
     : 0;
   const totalPaid = interruptPool + selectedPayTotal + bonusResources;
@@ -201,7 +229,8 @@ export function RevealedEncounterModal({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-black text-[#ffde00]">
                     <ShieldCheck className="w-4 h-4 text-[#16c963]" />
-                    ⚡ INTERRUPCIÓ A LA MÀ: &laquo;{activeInterrupt.info.name}&raquo; (Cost {interruptCost})
+                    ⚡ INTERRUPCIÓ ({activeInterrupt.source === "playArea" ? "EN JOC" : "A LA MÀ"}): &laquo;
+                    {activeInterrupt.info.name}&raquo; (Cost {interruptCost})
                   </div>
                   <span
                     className={`px-2 py-0.5 rounded text-[10px] font-black border border-black ${
@@ -217,9 +246,10 @@ export function RevealedEncounterModal({
                 {availableInterrupts.length > 1 && (
                   <div className="flex flex-wrap gap-1.5">
                     {availableInterrupts.map((opt) => {
-                      const key = `${opt.player.id}:${opt.inst.uid}`;
+                      const key = `${opt.player.id}:${opt.source}:${opt.inst.uid}`;
                       const isSel =
-                        `${activeInterrupt.player.id}:${activeInterrupt.inst.uid}` === key;
+                        `${activeInterrupt.player.id}:${activeInterrupt.source}:${activeInterrupt.inst.uid}` ===
+                        key;
                       return (
                         <button
                           key={key}
@@ -234,7 +264,7 @@ export function RevealedEncounterModal({
                               : "bg-slate-900 text-slate-200"
                           }`}
                         >
-                          {opt.info?.name} ({opt.player.name})
+                          {opt.info?.name} ({opt.source === "playArea" ? "taula" : "mà"})
                         </button>
                       );
                     })}
@@ -253,10 +283,18 @@ export function RevealedEncounterModal({
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {activeInterrupt.player.hand
-                        .filter((c) => c.uid !== activeInterrupt.inst.uid)
+                        .filter(
+                          (c) =>
+                            activeInterrupt.source !== "hand" ||
+                            c.uid !== activeInterrupt.inst.uid
+                        )
                         .map((hc) => {
                           const pInfo = catalog.byCode.get(hc.code);
-                          const val = getResourceValueForTarget(pInfo, activeInterrupt.info);
+                          const val = getResourceValueForTarget(
+                            pInfo,
+                            activeInterrupt.info,
+                            interruptResCtx
+                          );
                           const res = getCardResources(pInfo);
                           const picked = paymentUids.includes(hc.uid);
                           const icons =
@@ -267,8 +305,9 @@ export function RevealedEncounterModal({
                           return (
                             <button
                               key={hc.uid}
+                              disabled={Boolean(val.blockedReason)}
                               onClick={() => togglePayCard(hc.uid)}
-                              className={`px-2 py-1 text-[10px] font-black cursor-pointer ${
+                              className={`px-2 py-1 text-[10px] font-black cursor-pointer disabled:opacity-35 ${
                                 picked
                                   ? "bg-[#ffde00] text-black"
                                   : "bg-[#09122b] text-slate-200 hover:bg-slate-800"
@@ -276,7 +315,7 @@ export function RevealedEncounterModal({
                             >
                               {picked ? "✓ " : ""}
                               {pInfo?.name ?? hc.code} ({icons || `+${val.count}`}
-                              {val.doubledByAspect ? " ×2!" : ""})
+                              {val.bonusLabel ? ` ${val.bonusLabel}` : ""})
                             </button>
                           );
                         })}
@@ -297,6 +336,7 @@ export function RevealedEncounterModal({
                     onClick={() =>
                       onCancelWithInterrupt({
                         actorPlayerId: activeInterrupt.player.id,
+                        source: activeInterrupt.source,
                         interruptCardUid: activeInterrupt.inst.uid,
                         paymentCardUids: paymentUids,
                         bonusResources,

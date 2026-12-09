@@ -4,6 +4,8 @@ import type {
   CardInstance,
   ExtraVillainUnit,
   GameLogEntry,
+  GamePromptAlert,
+  GamePromptOption,
   GameState,
   LobbyPlayer,
   PlayerAspect,
@@ -17,20 +19,27 @@ import type {
 } from "@/types/marvel";
 import {
   buildAutoDeckSlots,
+  canCardCancelBoost,
+  canCardCancelRevealedEncounter,
+  cleanCardText,
   getAmplifyIconCount,
   getCardCostReductionAbility,
   getCardResourceAbility,
   getCardResources,
   getCardStatModifiers,
+  getDamagePreventionInfo,
   getEncounterTriggeredActivation,
   getEventFormRestriction,
   getHazardIconCount,
   getHinderAmount,
   getInciteValue,
+  getResourceSpendEffect,
   getResourceValueForTarget,
   getRetaliateValue,
+  getSchemePreventionInfo,
   getStatusCount,
   getTeamUpRequirements,
+  getUpgradeAttachmentTargetKind,
   getUsesCount,
   getVictoryPoints,
   hasCrisisIcon,
@@ -53,7 +62,9 @@ import {
   isPermanentCard,
   isShadowOfThePastCard,
   isStatusEffective,
+  shouldDiscardOnFlipToAlterEgo,
   type CardCatalogIndex,
+  type ResourceEvalContext,
 } from "@/lib/cards";
 
 export function uid(prefix = "c"): string {
@@ -312,6 +323,68 @@ export function countGlobalAmplifyIcons(state: GameState, catalog: CardCatalogIn
   );
 }
 
+export function buildResourceEvalContext(
+  state: GameState,
+  player: PlayerState,
+  catalog: CardCatalogIndex
+): ResourceEvalContext {
+  const allyCount = player.playArea.filter(
+    (c) => catalog.byCode.get(c.code)?.type_code === "ally"
+  ).length;
+  const idCard = catalog.byCode.get(getActiveIdentityCode(player));
+  let defenderCharacterCount = /\bdefender\b/i.test(
+    `${idCard?.real_traits ?? ""} ${idCard?.traits ?? ""}`
+  )
+    ? 1
+    : 0;
+  for (const c of player.playArea) {
+    const ci = catalog.byCode.get(c.code);
+    if (
+      ci?.type_code === "ally" &&
+      /\bdefender\b/i.test(`${ci.real_traits ?? ""} ${ci.traits ?? ""}`)
+    ) {
+      defenderCharacterCount++;
+    }
+  }
+  return {
+    allyCount,
+    accelerationTokens: state.villain?.accelerationTokens ?? 0,
+    heroDamageTaken: Math.max(0, player.maxHp - player.hp),
+    defenderCharacterCount,
+    isAlterEgo: player.isAlterEgo,
+  };
+}
+
+export function isNamedCharacterInPlay(
+  state: GameState,
+  characterName: string,
+  catalog: CardCatalogIndex
+): boolean {
+  const needle = characterName.toLowerCase();
+  for (const p of state.players) {
+    const hc = catalog.byCode.get(p.heroCode);
+    const ac = catalog.byCode.get(p.alterEgoCode);
+    if (
+      (hc?.real_name || "").toLowerCase().includes(needle) ||
+      (ac?.real_name || "").toLowerCase().includes(needle) ||
+      (hc?.name || "").toLowerCase().includes(needle)
+    ) {
+      return true;
+    }
+    for (const c of p.playArea) {
+      const ci = catalog.byCode.get(c.code);
+      if (
+        ci?.type_code === "ally" &&
+        ((ci.real_name || "").toLowerCase().includes(needle) ||
+          (ci.name || "").toLowerCase().includes(needle))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function getMissingTeamUpCharacters(
   state: GameState,
   card: CardData | undefined,
@@ -514,14 +587,34 @@ export type GameAction =
     }
   | { type: "VILLAIN_ACTIVATE"; targetPlayerId: string; forceKind?: "attack" | "scheme" }
   | {
+      type: "USE_COMBAT_INTERRUPT";
+      actorPlayerId: string;
+      kind: "attack_draw" | "prevent_damage" | "cancel_boost" | "reduce_threat";
+      source: "identity" | "hand" | "playArea";
+      cardUid?: string;
+      boostCardUid?: string;
+      paymentCardUids?: string[];
+      bonusResources?: number;
+    }
+  | {
       type: "CANCEL_REVEALED_ENCOUNTER";
       actorPlayerId: string;
+      source?: "hand" | "playArea";
       interruptCardUid: string;
       paymentCardUids: string[];
       bonusResources?: number;
       costDiscount?: number;
       freePlay?: boolean;
     }
+  | {
+      type: "ATTACH_PLAY_CARD";
+      playerId: string;
+      cardUid: string;
+      targetKind: "villain" | "minion" | "sideScheme" | "mainScheme";
+      targetUid?: string;
+    }
+  | { type: "TRIGGER_PROMPT_OPTION"; optionId: string }
+  | { type: "DISMISS_PROMPT" }
   | {
       type: "UPDATE_ACTIVATION";
       defenseMode?: "undefended" | "hero" | "ally";
@@ -1046,16 +1139,94 @@ function dealDamageToTarget(
       : "";
     const overkillExcess = opts?.overkill ? Math.max(0, amount - remHpBefore) : 0;
 
+    // E7 + E8: Check attached upgrades on defeated minion (Spider-Tracer!) and defeat responses (Interrogation Room, Hall of Heroes)
+    const defeatOpts: GamePromptOption[] = [];
+
+    const playersAfterDefeat = state.players.map((p) => {
+      let nextP =
+        p.id === owner.id
+          ? { ...p, engagedMinions: p.engagedMinions.filter((m) => m.uid !== minion.uid) }
+          : p;
+
+      const attachedHere = nextP.playArea.filter(
+        (c) => c.attachedToKind === "minion" && c.attachedToUid === minion.uid
+      );
+      if (attachedHere.length > 0) {
+        for (const att of attachedHere) {
+          const attInfo = catalog.byCode.get(att.code);
+          if ((attInfo?.real_name || "").toLowerCase().includes("spider-tracer")) {
+            defeatOpts.push({
+              id: uid("opt"),
+              label: `🕷️ ${attInfo?.name ?? "Rastreador arácnido"}: Treure 3 d'amenaça del Pla Principal`,
+              cardCode: att.code,
+              playerId: nextP.id,
+              effect: "remove_threat_3",
+            });
+          }
+        }
+        const attUids = new Set(attachedHere.map((a) => a.uid));
+        nextP = {
+          ...nextP,
+          playArea: nextP.playArea.filter((c) => !attUids.has(c.uid)),
+          discard: [
+            ...attachedHere.map((a) => ({
+              ...a,
+              exhausted: false,
+              attachedToKind: undefined,
+              attachedToUid: undefined,
+            })),
+            ...nextP.discard,
+          ],
+        };
+      }
+
+      // Hall of Heroes (06017): auto +1 glory counter on minion defeat!
+      nextP = {
+        ...nextP,
+        playArea: nextP.playArea.map((c) => {
+          const ci = catalog.byCode.get(c.code);
+          if ((ci?.real_name || "").toLowerCase() === "hall of heroes") {
+            return { ...c, counters: c.counters + 1 };
+          }
+          return c;
+        }),
+      };
+
+      // Interrogation Room (01063): ready support -> exhaust to remove 1 threat!
+      for (const c of nextP.playArea) {
+        if (c.exhausted) continue;
+        const ci = catalog.byCode.get(c.code);
+        if ((ci?.real_name || "").toLowerCase() === "interrogation room") {
+          defeatOpts.push({
+            id: uid("opt"),
+            label: `📋 ${ci?.name ?? "Sala de interrogatorios"}: Esgotar → -1 amenaça`,
+            cardCode: c.code,
+            cardUid: c.uid,
+            playerId: nextP.id,
+            source: "playArea",
+            effect: "exhaust_and_thwart_1",
+          });
+        }
+      }
+
+      return nextP;
+    });
+
+    const minionDefeatPrompt: GamePromptAlert | null =
+      defeatOpts.length > 0
+        ? {
+            id: uid("pr"),
+            title: `Sequaç derrotat: ${mName}`,
+            subtitle: "Tens respostes disponibles per activar!",
+            tone: "defeat",
+            options: defeatOpts,
+          }
+        : state.pendingPrompt ?? null;
+
     let nextState: GameState = {
       ...state,
-      players: state.players.map((p) =>
-        p.id === owner.id
-          ? {
-              ...p,
-              engagedMinions: p.engagedMinions.filter((m) => m.uid !== minion.uid),
-            }
-          : p
-      ),
+      players: playersAfterDefeat,
+      pendingPrompt: minionDefeatPrompt,
       villain: {
         ...state.villain,
         victoryDisplay:
@@ -1156,14 +1327,93 @@ function removeThreatFromTarget(
       ? " ⚠️ Recorda resoldre el seu efecte «Cuando se derrote»!"
       : "";
 
+    // E7 + E8: Side scheme defeat responses (Followed / Skilled Investigator / Graymalkin auto-ready!)
+    const ssOpts: GamePromptOption[] = [];
+    const playersAfterSs = state.players.map((p) => {
+      let nextP =
+        isPlayerScheme && vp === 0 && p.id === scheme.ownerId
+          ? { ...p, discard: [cleaned, ...p.discard] }
+          : p;
+
+      const attachedSs = nextP.playArea.filter(
+        (c) => c.attachedToKind === "sideScheme" && c.attachedToUid === scheme.uid
+      );
+      if (attachedSs.length > 0) {
+        for (const att of attachedSs) {
+          const attInfo = catalog.byCode.get(att.code);
+          const rn = (attInfo?.real_name || "").toLowerCase();
+          if (rn.includes("follow") || rn.includes("seguimiento")) {
+            ssOpts.push({
+              id: uid("opt"),
+              label: `🎯 ${attInfo?.name ?? "Seguimiento"}: Fer 4 de dany al Vilà`,
+              cardCode: att.code,
+              playerId: nextP.id,
+              effect: "damage_villain_4",
+            });
+          }
+        }
+        const attSet = new Set(attachedSs.map((a) => a.uid));
+        nextP = {
+          ...nextP,
+          playArea: nextP.playArea.filter((c) => !attSet.has(c.uid)),
+          discard: [
+            ...attachedSs.map((a) => ({
+              ...a,
+              exhausted: false,
+              attachedToKind: undefined,
+              attachedToUid: undefined,
+            })),
+            ...nextP.discard,
+          ],
+        };
+      }
+
+      // Graymalkin (40007): auto-ready on side scheme defeat!
+      nextP = {
+        ...nextP,
+        playArea: nextP.playArea.map((c) => {
+          const ci = catalog.byCode.get(c.code);
+          if (c.exhausted && (ci?.real_name || "").toLowerCase() === "graymalkin") {
+            return { ...c, exhausted: false };
+          }
+          return c;
+        }),
+      };
+
+      // Skilled Investigator (04047) / Improved Thwart Upgrade: ready -> exhaust to draw 1 card!
+      for (const c of nextP.playArea) {
+        if (c.exhausted) continue;
+        const ci = catalog.byCode.get(c.code);
+        const rn = (ci?.real_name || "").toLowerCase();
+        if (rn === "skilled investigator" || rn === "improved thwart upgrade") {
+          ssOpts.push({
+            id: uid("opt"),
+            label: `🔍 ${ci?.name}: Esgotar → Robar 1 carta`,
+            cardCode: c.code,
+            cardUid: c.uid,
+            playerId: nextP.id,
+            source: "playArea",
+            effect: "exhaust_and_draw",
+          });
+        }
+      }
+
+      return nextP;
+    });
+
     return {
       ...state,
-      players:
-        isPlayerScheme && vp === 0
-          ? state.players.map((p) =>
-              p.id === scheme.ownerId ? { ...p, discard: [cleaned, ...p.discard] } : p
-            )
-          : state.players,
+      players: playersAfterSs,
+      pendingPrompt:
+        ssOpts.length > 0
+          ? {
+              id: uid("pr"),
+              title: `Pla secundari derrotat: ${sName}`,
+              subtitle: "Respostes disponibles en derrotar un Pla Secundari!",
+              tone: "defeat",
+              options: ssOpts,
+            }
+          : state.pendingPrompt,
       villain: {
         ...state.villain,
         sideSchemes: state.villain.sideSchemes.filter((ss) => ss.uid !== scheme.uid),
@@ -1971,18 +2221,75 @@ export function applyGameAction(
       }
       const nextAlter = !target.isAlterEgo;
       const nextCard = catalog.byCode.get(nextAlter ? target.alterEgoCode : target.heroCode);
-      const players = state.players.map((p) =>
-        p.id === action.playerId
-          ? { ...p, isAlterEgo: nextAlter, flippedThisRound: true }
-          : p
-      );
+
+      // E11: Forced discard on flip to Alter-Ego (Boundless Rage, History with the Hand, Ice Slide)
+      const forcedDiscards: CardInstance[] = [];
+      let flipPrompt: GamePromptAlert | null = state.pendingPrompt ?? null;
+
+      const players = state.players.map((p) => {
+        if (p.id !== action.playerId) return p;
+        let nextPlay = p.playArea;
+        let nextDiscard = p.discard;
+        if (nextAlter) {
+          const toDiscard = p.playArea.filter((c) =>
+            shouldDiscardOnFlipToAlterEgo(catalog.byCode.get(c.code))
+          );
+          if (toDiscard.length > 0) {
+            const ids = new Set(toDiscard.map((c) => c.uid));
+            forcedDiscards.push(...toDiscard);
+            nextPlay = p.playArea.filter((c) => !ids.has(c.uid));
+            nextDiscard = [
+              ...toDiscard.map((c) => ({ ...c, exhausted: false })),
+              ...p.discard,
+            ];
+          }
+        } else {
+          const persev = p.hand.find(
+            (c) => (catalog.byCode.get(c.code)?.real_name || "").toLowerCase() === "perseverance"
+          );
+          if (persev) {
+            flipPrompt = {
+              id: uid("pr"),
+              title: "Canvi a forma d'Heroi",
+              subtitle: "Tens «Perseverancia» a la mà: pots guanyar una carta d'estat DUR!",
+              tone: "flip",
+              options: [
+                {
+                  id: uid("opt"),
+                  label: "🛡️ Guanyar estat DUR (Perseverancia)",
+                  cardCode: persev.code,
+                  cardUid: persev.uid,
+                  playerId: p.id,
+                  effect: "tough_hero",
+                },
+              ],
+            };
+          }
+        }
+        return {
+          ...p,
+          isAlterEgo: nextAlter,
+          flippedThisRound: true,
+          playArea: nextPlay,
+          discard: nextDiscard,
+        };
+      });
+
+      const discNote =
+        forcedDiscards.length > 0
+          ? ` (descart obligatori: ${forcedDiscards
+              .map((c) => catalog.byCode.get(c.code)?.name ?? c.code)
+              .join(", ")})`
+          : "";
+
       return {
         ...state,
         players,
+        pendingPrompt: flipPrompt,
         log: pushLog(
           state.log,
           target.name,
-          `gira a ${nextAlter ? "Alter-Ego" : "Heroi"} (${nextCard?.name ?? ""}).`
+          `gira a ${nextAlter ? "Alter-Ego" : "Heroi"} (${nextCard?.name ?? ""})${discNote}.`
         ),
         updatedAt: now,
       };
@@ -2166,12 +2473,13 @@ export function applyGameAction(
         .map((u) => player.hand.find((c) => c.uid === u))
         .filter((c): c is CardInstance => Boolean(c));
 
+      const resCtx = buildResourceEvalContext(state, player, catalog);
       const pendingDiscount = player.nextCardCostDiscount ?? 0;
       const totalDiscount = (action.costDiscount ?? 0) + pendingDiscount;
       const effectiveCost = Math.max(0, (targetInfo.cost ?? 0) - totalDiscount);
       const cardsPaymentTotal = paymentCards.reduce((sum, pc) => {
         const pInfo = catalog.byCode.get(pc.code);
-        return sum + getResourceValueForTarget(pInfo, targetInfo).count;
+        return sum + getResourceValueForTarget(pInfo, targetInfo, resCtx).count;
       }, 0);
       const existingPool = poolTotal(player.resourcePool);
       const totalPaid = existingPool + cardsPaymentTotal + (action.bonusResources ?? 0);
@@ -2282,6 +2590,162 @@ export function applyGameAction(
         };
       }
 
+      // E7: Auto-attach mainScheme upgrades like Under Surveillance (+4 threat threshold!)
+      let autoAttachNote = "";
+      if (
+        !isEvent &&
+        !isPlayerSideScheme &&
+        getUpgradeAttachmentTargetKind(targetInfo) === "mainScheme" &&
+        nextVillain
+      ) {
+        const isUnderSurv = (targetInfo.real_name || "").toLowerCase() === "under surveillance";
+        if (isUnderSurv) {
+          nextVillain = {
+            ...nextVillain,
+            mainSchemeThreshold: nextVillain.mainSchemeThreshold + 4,
+          };
+          autoAttachNote = " (vinculada al Pla Principal: +4 llindar d'amenaça!)";
+        }
+        const attachedPlayers = players.map((p) =>
+          p.id === action.playerId
+            ? {
+                ...p,
+                playArea: p.playArea.map((c) =>
+                  c.uid === targetCard.uid
+                    ? { ...c, attachedToKind: "mainScheme" as const }
+                    : c
+                ),
+              }
+            : p
+        );
+        players.splice(0, players.length, ...attachedPlayers);
+      }
+
+      // E9: Ally enters play quick prompt (Nick Fury, Mockingbird, Maria Hill, Spider-Woman, etc.)
+      let nextPrompt: GamePromptAlert | null = state.pendingPrompt ?? null;
+      if (targetInfo.type_code === "ally") {
+        const arn = (targetInfo.real_name || "").toLowerCase();
+        const opts: GamePromptOption[] = [];
+        if (arn === "maria hill") {
+          opts.push({
+            id: uid("opt"),
+            label: "🃏 María Hill: Cada jugador roba 1 carta",
+            cardCode: targetInfo.code,
+            playerId: player.id,
+            effect: "draw_all_1",
+          });
+        } else if (arn === "mockingbird") {
+          opts.push({
+            id: uid("opt"),
+            label: "⚡ Pájaro Burlón: Atordir el Vilà",
+            cardCode: targetInfo.code,
+            playerId: player.id,
+            effect: "stun_villain",
+          });
+        } else if (arn === "spider-woman") {
+          opts.push({
+            id: uid("opt"),
+            label: "😵 Spiderwoman: Confondre el Vilà",
+            cardCode: targetInfo.code,
+            playerId: player.id,
+            effect: "confuse_villain",
+          });
+        } else if (arn === "nick fury") {
+          opts.push(
+            {
+              id: uid("opt"),
+              label: "🃏 Nick Furia: Robar 3 cartes",
+              cardCode: targetInfo.code,
+              playerId: player.id,
+              effect: "draw_3",
+            },
+            {
+              id: uid("opt"),
+              label: "🔥 Nick Furia: Fer 4 dany al Vilà",
+              cardCode: targetInfo.code,
+              playerId: player.id,
+              effect: "damage_villain_4",
+            },
+            {
+              id: uid("opt"),
+              label: "📋 Nick Furia: Treure 2 d'amenaça",
+              cardCode: targetInfo.code,
+              playerId: player.id,
+              effect: "remove_threat_2",
+            }
+          );
+        } else if (/after .* enters play/i.test(targetInfo.real_text || "")) {
+          opts.push({
+            id: uid("opt"),
+            label: `✓ Entesos (${targetInfo.name})`,
+            cardCode: targetInfo.code,
+            playerId: player.id,
+            effect: "info_only",
+          });
+        }
+        if (opts.length > 0) {
+          nextPrompt = {
+            id: uid("pr"),
+            title: `Aliat en joc: ${targetInfo.name}`,
+            subtitle: cleanCardText(targetInfo.text || targetInfo.real_text || "").slice(0, 180),
+            tone: "ally",
+            options: opts,
+          };
+        }
+      }
+
+      // E13: Automatic bonus effects from spent special resource cards (Audacity, Determination, Preservation, Stroke of Genius...)
+      let spendEffectNote = "";
+      const spendOpts: GamePromptOption[] = [];
+      for (const pc of paymentCards) {
+        const pInfo = catalog.byCode.get(pc.code);
+        const effSpend = getResourceSpendEffect(pInfo);
+        if (!effSpend) continue;
+        spendEffectNote += ` · ✨ ${effSpend.label}`;
+        if (effSpend.kind === "damage_villain_1") {
+          spendOpts.push({
+            id: uid("opt"),
+            label: `🔥 ${effSpend.label}`,
+            cardCode: pc.code,
+            playerId: player.id,
+            effect: "damage_villain_1",
+          });
+        } else if (effSpend.kind === "remove_threat_1") {
+          spendOpts.push({
+            id: uid("opt"),
+            label: `📋 ${effSpend.label}`,
+            cardCode: pc.code,
+            playerId: player.id,
+            effect: "remove_threat_1",
+          });
+        } else if (effSpend.kind === "heal_hero_1") {
+          spendOpts.push({
+            id: uid("opt"),
+            label: `💚 ${effSpend.label}`,
+            cardCode: pc.code,
+            playerId: player.id,
+            effect: "heal_hero_1",
+          });
+        } else if (effSpend.kind === "draw_1") {
+          spendOpts.push({
+            id: uid("opt"),
+            label: `🃏 ${effSpend.label}`,
+            cardCode: pc.code,
+            playerId: player.id,
+            effect: "draw_1",
+          });
+        }
+      }
+      if (spendOpts.length > 0 && !nextPrompt) {
+        nextPrompt = {
+          id: uid("pr"),
+          title: "Efecte de carta de Recurs gastada",
+          subtitle: "Pots aplicar automàticament la resposta del recurs especial:",
+          tone: "resource",
+          options: spendOpts,
+        };
+      }
+
       const payNames = paymentCards.map((c) => catalog.byCode.get(c.code)?.name ?? c.code);
       const payDesc = action.freePlay
         ? "gratis (per efecte de carta)"
@@ -2297,6 +2761,7 @@ export function applyGameAction(
         ...state,
         players,
         villain: nextVillain,
+        pendingPrompt: nextPrompt,
         playerSideSchemePlayedThisRound:
           isPlayerSideScheme || state.playerSideSchemePlayedThisRound,
         log: pushLog(
@@ -2306,7 +2771,7 @@ export function applyGameAction(
             pendingDiscount > 0 ? `, -${pendingDiscount} descompte` : ""
           })${initialUses > 0 ? ` amb ${initialUses} usos` : ""}${
             hpBonusOnEnter > 0 ? ` (+${hpBonusOnEnter} PV màx.!)` : ""
-          }.${allyWarning}${uniqueWarning}${restrictedWarning}`
+          }${autoAttachNote}${spendEffectNote}.${allyWarning}${uniqueWarning}${restrictedWarning}`
         ),
         updatedAt: now,
       };
@@ -2471,8 +2936,17 @@ export function applyGameAction(
       }
 
       if (action.kind === "defend") {
+        const isQuicksilverReady =
+          (idCard.real_name || "").toLowerCase() === "quicksilver" &&
+          !player.basicReadyUsedThisPhase;
         const players = state.players.map((p) =>
-          p.id === player.id ? { ...p, identityExhausted: true } : p
+          p.id === player.id
+            ? {
+                ...p,
+                identityExhausted: isQuicksilverReady ? false : true,
+                basicReadyUsedThisPhase: isQuicksilverReady ? true : p.basicReadyUsedThisPhase,
+              }
+            : p
         );
         return {
           ...state,
@@ -2484,7 +2958,7 @@ export function applyGameAction(
               eff.bonusDefense !== 0
                 ? ` [${eff.baseDefense}${eff.bonusDefense > 0 ? "+" : ""}${eff.bonusDefense}]`
                 : ""
-            }).`
+            })${isQuicksilverReady ? " · ⚡ Supervelocitat: es prepara!" : ""}.`
           ),
           updatedAt: now,
         };
@@ -2537,26 +3011,81 @@ export function applyGameAction(
         }
 
         const atk = eff.attack;
+        const isQuicksilverReady =
+          (idCard.real_name || "").toLowerCase() === "quicksilver" &&
+          !player.basicReadyUsedThisPhase;
+        const superhuman = player.playArea.find(
+          (c) => (catalog.byCode.get(c.code)?.real_name || "").toLowerCase() === "superhuman strength"
+        );
+        const bruteForce = player.playArea.find(
+          (c) => (catalog.byCode.get(c.code)?.real_name || "").toLowerCase() === "brute force"
+        );
+        const postAttackDiscards = [superhuman, bruteForce].filter(
+          (x): x is CardInstance => Boolean(x)
+        );
+        const postDiscUids = new Set(postAttackDiscards.map((x) => x.uid));
+
         const exhaustedState: GameState = {
           ...state,
           players: state.players.map((p) =>
-            p.id === player.id ? { ...p, identityExhausted: true } : p
+            p.id === player.id
+              ? {
+                  ...p,
+                  identityExhausted: isQuicksilverReady ? false : true,
+                  basicReadyUsedThisPhase: isQuicksilverReady ? true : p.basicReadyUsedThisPhase,
+                  playArea:
+                    postDiscUids.size > 0
+                      ? p.playArea.filter((c) => !postDiscUids.has(c.uid))
+                      : p.playArea,
+                  discard:
+                    postAttackDiscards.length > 0
+                      ? [...postAttackDiscards.map((c) => ({ ...c, exhausted: false })), ...p.discard]
+                      : p.discard,
+                }
+              : p
           ),
           updatedAt: now,
         };
-        return dealDamageToTarget(
+        let afterAtk = dealDamageToTarget(
           exhaustedState,
           attackTarget,
           atk,
           `${player.name} (${idCard.name})`,
           catalog,
           {
-            piercing: heroKw.piercing,
+            piercing: heroKw.piercing || Boolean(bruteForce),
             overkill: heroKw.overkill,
             ranged: heroKw.ranged,
             attacker: { kind: "hero", playerId: player.id },
           }
         );
+        if (superhuman && afterAtk.villain && attackTarget.kind === "villain") {
+          const vKw2 = getVillainKeywords(afterAtk.villain, catalog);
+          const st = toggleStatusSmart(afterAtk.villain.status, "stunned", {
+            isStalwart: vKw2.stalwart,
+            isSteady: vKw2.steady,
+          });
+          afterAtk = {
+            ...afterAtk,
+            villain: { ...afterAtk.villain, status: st.next },
+            log: pushLog(
+              afterAtk.log,
+              player.name,
+              `descarta "Fuerza sobrehumana" → ${afterAtk.villain.setName} ${st.labelDelta || "queda Atordit"}!`
+            ),
+          };
+        }
+        if (isQuicksilverReady) {
+          afterAtk = {
+            ...afterAtk,
+            log: pushLog(
+              afterAtk.log,
+              idCard.name,
+              "⚡ Supervelocitat: es prepara automàticament (1/fase)!"
+            ),
+          };
+        }
+        return afterAtk;
       }
 
       if (action.kind === "thwart") {
@@ -2622,20 +3151,40 @@ export function applyGameAction(
         }
 
         const thw = eff.thwart;
+        const isQuicksilverReady =
+          (idCard.real_name || "").toLowerCase() === "quicksilver" &&
+          !player.basicReadyUsedThisPhase;
         const exhaustedState: GameState = {
           ...state,
           players: state.players.map((p) =>
-            p.id === player.id ? { ...p, identityExhausted: true } : p
+            p.id === player.id
+              ? {
+                  ...p,
+                  identityExhausted: isQuicksilverReady ? false : true,
+                  basicReadyUsedThisPhase: isQuicksilverReady ? true : p.basicReadyUsedThisPhase,
+                }
+              : p
           ),
           updatedAt: now,
         };
-        return removeThreatFromTarget(
+        let afterThw = removeThreatFromTarget(
           exhaustedState,
           thwartTarget,
           thw,
           `${player.name} (${idCard.name})`,
           catalog
         );
+        if (isQuicksilverReady) {
+          afterThw = {
+            ...afterThw,
+            log: pushLog(
+              afterThw.log,
+              idCard.name,
+              "⚡ Supervelocitat: es prepara automàticament (1/fase)!"
+            ),
+          };
+        }
+        return afterThw;
       }
 
       return state;
@@ -2876,6 +3425,56 @@ export function applyGameAction(
 
       // Hero form (or forced attack) -> Villain Attacks!
       if (shouldAttack) {
+        // E7: Check if Villain has Webbed Up (01009) attached -> cancel attack, stun villain, discard Webbed Up!
+        let webbedOwnerId: string | null = null;
+        let webbedCard: CardInstance | null = null;
+        for (const p of state.players) {
+          const found = p.playArea.find(
+            (c) =>
+              c.attachedToKind === "villain" &&
+              (catalog.byCode.get(c.code)?.real_name || "").toLowerCase() === "webbed up"
+          );
+          if (found) {
+            webbedOwnerId = p.id;
+            webbedCard = found;
+            break;
+          }
+        }
+        if (webbedOwnerId && webbedCard) {
+          const st = toggleStatusSmart(state.villain.status, "stunned", {
+            isStalwart: vKw.stalwart,
+            isSteady: vKw.steady,
+          });
+          return {
+            ...state,
+            players: state.players.map((p) =>
+              p.id === webbedOwnerId
+                ? {
+                    ...p,
+                    playArea: p.playArea.filter((c) => c.uid !== webbedCard!.uid),
+                    discard: [
+                      {
+                        ...webbedCard!,
+                        exhausted: false,
+                        attachedToKind: undefined,
+                        attachedToUid: undefined,
+                      },
+                      ...p.discard,
+                    ],
+                  }
+                : p
+            ),
+            villain: { ...state.villain, status: st.next },
+            log: pushLog(
+              state.log,
+              state.villain.setName,
+              `🕸️ «Envuelto en telaraña» anul·la l'atac, deixa el vilà ATORDIT i es descarta!`,
+              "phase"
+            ),
+            updatedAt: now,
+          };
+        }
+
         if (isStatusEffective(state.villain.status, "stunned", vKw.steady)) {
           return {
             ...state,
@@ -3027,13 +3626,17 @@ export function applyGameAction(
       const targetPlayer = state.players.find((p) => p.id === act.targetPlayerId);
       if (!targetPlayer) return { ...state, pendingActivation: null, updatedAt: now };
 
-      // Collect and reveal all boost cards of this activation (+ A7. Amplify icons per boost card!)
+      // Collect and reveal all boost cards of this activation (+ A7. Amplify, excluding E4 cancelled boosts!)
       const actBoostCards = state.villain.boostCards.filter((bc) =>
         act.boostCardUids.includes(bc.uid)
       );
+      const cancelledBoosts = new Set(act.boostCancelledUids ?? []);
       const amplifyPerBoost = countGlobalAmplifyIcons(state, catalog);
       const boostSum = actBoostCards.reduce(
-        (sum, bc) => sum + (catalog.byCode.get(bc.code)?.boost ?? 0) + amplifyPerBoost,
+        (sum, bc) =>
+          cancelledBoosts.has(bc.uid)
+            ? sum
+            : sum + (catalog.byCode.get(bc.code)?.boost ?? 0) + amplifyPerBoost,
         0
       );
       const totalPower = Math.max(0, act.baseValue + boostSum + act.extraModifier);
@@ -3048,12 +3651,17 @@ export function applyGameAction(
       );
       const boostSummary =
         actBoostCards.length > 0
-          ? ` (+${boostSum} ★ impuls${amplifyPerBoost > 0 ? ` incl. Amplificació` : ""})`
+          ? ` (+${boostSum} ★ impuls${amplifyPerBoost > 0 ? ` incl. Amplificació` : ""}${
+              cancelledBoosts.size > 0 ? `, ${cancelledBoosts.size} anul·lat` : ""
+            })`
           : "";
 
-      // SCHEME resolution
+      // SCHEME resolution (with E5 threatReduction!)
       if (act.kind === "scheme") {
-        const nextThreat = state.villain.mainSchemeThreat + totalPower;
+        const netThreat = act.preventAllDamage
+          ? 0
+          : Math.max(0, totalPower - (act.threatReduction ?? 0));
+        const nextThreat = state.villain.mainSchemeThreat + netThreat;
         const nextState: GameState = {
           ...state,
           pendingActivation: null,
@@ -3066,7 +3674,9 @@ export function applyGameAction(
           log: pushLog(
             state.log,
             state.villain.setName,
-            `resol la conspiració: +${totalPower} amenaça${boostSummary} al Pla Principal (${nextThreat}/${state.villain.mainSchemeThreshold}).`,
+            `resol la conspiració: +${netThreat} amenaça${boostSummary}${
+              (act.threatReduction ?? 0) > 0 ? ` (-${act.threatReduction} reduïda)` : ""
+            } al Pla Principal (${nextThreat}/${state.villain.mainSchemeThreshold}).`,
             "phase"
           ),
           updatedAt: now,
@@ -3074,9 +3684,13 @@ export function applyGameAction(
         return evaluateGameOutcome(nextState, catalog);
       }
 
-      // ATTACK resolution
+      // ATTACK resolution (with E2 preventAllDamage & damageReduction!)
       let players = [...state.players];
       let logMsg = "";
+      let defenderTookZeroDamage = false;
+      const effectiveAttackPower = act.preventAllDamage
+        ? 0
+        : Math.max(0, totalPower - (act.damageReduction ?? 0));
 
       if (act.defenseMode === "ally" && act.defenderAllyUid) {
         const defPlayerId = act.defenderPlayerId ?? targetPlayer.id;
@@ -3148,9 +3762,13 @@ export function applyGameAction(
         const defPlayerId = act.defenderPlayerId ?? targetPlayer.id;
         const defPlayer = players.find((p) => p.id === defPlayerId) ?? targetPlayer;
         const defStat = getEffectiveHeroStats(defPlayer, catalog).defense;
-        const netDamage = Math.max(0, totalPower - defStat);
+        const netDamage = act.preventAllDamage
+          ? 0
+          : Math.max(0, effectiveAttackPower - defStat);
+        defenderTookZeroDamage = netDamage === 0;
 
         if (netDamage > 0 && defPlayer.status.tough && !hasPiercing) {
+          defenderTookZeroDamage = true;
           players = players.map((p) =>
             p.id === defPlayer.id
               ? { ...p, identityExhausted: true, status: { ...p.status, tough: false } }
@@ -3169,11 +3787,16 @@ export function applyGameAction(
                 }
               : p
           );
-          logMsg = `ataca (${totalPower}${boostSummary} - ${defStat} DEF = ${netDamage} dany) a ${defPlayer.name} (ara: ${nextHp}/${defPlayer.maxHp} PV).`;
+          logMsg = `ataca (${totalPower}${boostSummary}${
+            act.preventAllDamage
+              ? " → DANY EVITAT!"
+              : (act.damageReduction ?? 0) > 0
+              ? ` - ${act.damageReduction} prevenció`
+              : ""
+          } - ${defStat} DEF = ${netDamage} dany) a ${defPlayer.name} (ara: ${nextHp}/${defPlayer.maxHp} PV).`;
         }
       } else {
-        // Undefended attack on targetPlayer
-        if (totalPower > 0 && targetPlayer.status.tough && !hasPiercing) {
+        if (effectiveAttackPower > 0 && targetPlayer.status.tough && !hasPiercing) {
           players = players.map((p) =>
             p.id === targetPlayer.id
               ? { ...p, status: { ...p.status, tough: false } }
@@ -3181,7 +3804,7 @@ export function applyGameAction(
           );
           logMsg = `ataca sense defensa (${totalPower}${boostSummary}), però ${targetPlayer.name} absorbeix el dany amb DUR!`;
         } else {
-          const nextHp = Math.max(0, targetPlayer.hp - totalPower);
+          const nextHp = Math.max(0, targetPlayer.hp - effectiveAttackPower);
           players = players.map((p) =>
             p.id === targetPlayer.id
               ? {
@@ -3191,7 +3814,13 @@ export function applyGameAction(
                 }
               : p
           );
-          logMsg = `ataca sense defensa (${totalPower}${boostSummary}) a ${targetPlayer.name} (ara: ${nextHp}/${targetPlayer.maxHp} PV).`;
+          logMsg = `ataca sense defensa (${totalPower}${boostSummary}${
+            act.preventAllDamage
+              ? " → DANY EVITAT!"
+              : (act.damageReduction ?? 0) > 0
+              ? ` - ${act.damageReduction} prevenció = ${effectiveAttackPower}`
+              : ""
+          }) a ${targetPlayer.name} (ara: ${nextHp}/${targetPlayer.maxHp} PV).`;
         }
       }
 
@@ -3226,6 +3855,86 @@ export function applyGameAction(
               catalog,
               { ranged: true }
             );
+          }
+        }
+      }
+
+      // E6: After-Defending quick responses (Counter-Punch, Indomitable, Unflappable, Electrostatic Armor!)
+      if (act.defenseMode === "hero") {
+        const defPlayerId = act.defenderPlayerId ?? targetPlayer.id;
+        const defP = nextState.players.find((p) => p.id === defPlayerId);
+        if (defP && defP.hp > 0) {
+          const defOpts: GamePromptOption[] = [];
+          const counterPunch = defP.hand.find(
+            (c) => (catalog.byCode.get(c.code)?.real_name || "").toLowerCase() === "counter-punch"
+          );
+          if (counterPunch) {
+            const cpAtk = getEffectiveHeroStats(defP, catalog).attack;
+            defOpts.push({
+              id: uid("opt"),
+              label: `🥊 Contragolpe (0): Fer ${cpAtk} de dany al Vilà`,
+              cardCode: counterPunch.code,
+              cardUid: counterPunch.uid,
+              playerId: defP.id,
+              source: "hand",
+              effect: "counter_punch",
+            });
+          }
+          const indomitable = defP.playArea.find(
+            (c) => (catalog.byCode.get(c.code)?.real_name || "").toLowerCase() === "indomitable"
+          );
+          if (indomitable) {
+            defOpts.push({
+              id: uid("opt"),
+              label: "⚡ Indómito: Descartar → Preparar l'Heroi",
+              cardCode: indomitable.code,
+              cardUid: indomitable.uid,
+              playerId: defP.id,
+              source: "playArea",
+              effect: "ready_hero",
+            });
+          }
+          const unflappable = defP.playArea.find(
+            (c) =>
+              !c.exhausted &&
+              (catalog.byCode.get(c.code)?.real_name || "").toLowerCase() === "unflappable"
+          );
+          if (unflappable && defenderTookZeroDamage) {
+            defOpts.push({
+              id: uid("opt"),
+              label: "🃏 Imperturbable: Esgotar → Robar 1 carta (0 dany rebut!)",
+              cardCode: unflappable.code,
+              cardUid: unflappable.uid,
+              playerId: defP.id,
+              source: "playArea",
+              effect: "exhaust_and_draw",
+            });
+          }
+          const elecArmor = defP.playArea.find(
+            (c) => (catalog.byCode.get(c.code)?.real_name || "").toLowerCase() === "electrostatic armor"
+          );
+          if (elecArmor) {
+            defOpts.push({
+              id: uid("opt"),
+              label: "⚡ Armadura electrostática: Fer 1 de dany al Vilà",
+              cardCode: elecArmor.code,
+              cardUid: elecArmor.uid,
+              playerId: defP.id,
+              source: "playArea",
+              effect: "damage_villain_1",
+            });
+          }
+          if (defOpts.length > 0) {
+            nextState = {
+              ...nextState,
+              pendingPrompt: {
+                id: uid("pr"),
+                title: `Després de defensar (${defP.name})`,
+                subtitle: "Tens respostes de defensa disponibles:",
+                tone: "defense",
+                options: defOpts,
+              },
+            };
           }
         }
       }
@@ -3503,6 +4212,469 @@ export function applyGameAction(
       };
     }
 
+    case "USE_COMBAT_INTERRUPT": {
+      if (!state.pendingActivation || !state.villain) return state;
+      const act = state.pendingActivation;
+      const actor = state.players.find((p) => p.id === action.actorPlayerId);
+      if (!actor) return state;
+
+      // E1: Villain attack initiated draw (e.g. Spider-Man Spider-Sense -> draw 1 card!)
+      if (action.kind === "attack_draw") {
+        if (act.attackInterruptUsed) return state;
+        const idCard = catalog.byCode.get(getActiveIdentityCode(actor));
+        const res = drawFromPlayerDeck(actor, 1, state.log, state.villain);
+        return {
+          ...state,
+          players: state.players.map((p) => (p.id === actor.id ? res.player : p)),
+          villain: res.villain,
+          pendingActivation: { ...act, attackInterruptUsed: true },
+          log: pushLog(
+            res.log,
+            actor.name,
+            `🕷️ activa «${idCard?.name ?? "Interrupció"}» en iniciar-se l'atac → roba 1 carta!`
+          ),
+          updatedAt: now,
+        };
+      }
+
+      let cardInst: CardInstance | undefined;
+      let cardInfo: CardData | undefined;
+      if (action.source === "identity") {
+        cardInfo = catalog.byCode.get(getActiveIdentityCode(actor));
+      } else if (action.source === "hand") {
+        cardInst = actor.hand.find((c) => c.uid === action.cardUid);
+        cardInfo = cardInst ? catalog.byCode.get(cardInst.code) : undefined;
+      } else {
+        cardInst = actor.playArea.find((c) => c.uid === action.cardUid);
+        cardInfo = cardInst ? catalog.byCode.get(cardInst.code) : undefined;
+      }
+      if (!cardInfo) return state;
+
+      const payUids = Array.from(new Set(action.paymentCardUids ?? [])).filter(
+        (u) => u !== action.cardUid
+      );
+      const payCards = payUids
+        .map((u) => actor.hand.find((c) => c.uid === u))
+        .filter((c): c is CardInstance => Boolean(c));
+      const resCtx = buildResourceEvalContext(state, actor, catalog);
+      const effectiveCost =
+        action.source === "hand"
+          ? Math.max(0, (cardInfo.cost ?? 0) - (actor.nextCardCostDiscount ?? 0))
+          : 0;
+      const paidSum =
+        poolTotal(actor.resourcePool) +
+        payCards.reduce(
+          (s, pc) => s + getResourceValueForTarget(catalog.byCode.get(pc.code), cardInfo, resCtx).count,
+          0
+        ) +
+        (action.bonusResources ?? 0);
+
+      if (effectiveCost > 0 && paidSum < effectiveCost) {
+        return {
+          ...state,
+          log: pushLog(
+            state.log,
+            actor.name,
+            `⚠️ No pots pagar "${cardInfo.name}" (cost ${effectiveCost}, pagat ${paidSum}).`,
+            "system"
+          ),
+          updatedAt: now,
+        };
+      }
+
+      const spentHandSet = new Set([
+        ...(action.source === "hand" && cardInst ? [cardInst.uid] : []),
+        ...payCards.map((c) => c.uid),
+      ]);
+
+      const nextAct = { ...act };
+      let effectLog = "";
+      let bonusVillainDmg = 0;
+
+      if (action.kind === "prevent_damage") {
+        const prevInfo = getDamagePreventionInfo(
+          cardInfo,
+          action.source === "playArea" ? "playArea" : "hand",
+          actor.isAlterEgo
+        );
+        if (!prevInfo) return state;
+        if (prevInfo.preventAll) {
+          nextAct.preventAllDamage = true;
+          effectLog = `🛡️ evita TOT el dany d'aquest atac!`;
+        } else {
+          nextAct.damageReduction = (nextAct.damageReduction ?? 0) + prevInfo.amount;
+          effectLog = `🛡️ redueix el dany en -${prevInfo.amount}!`;
+        }
+      } else if (action.kind === "cancel_boost" && action.boostCardUid) {
+        const boostInfo = canCardCancelBoost(
+          cardInfo,
+          action.source === "playArea" ? "playArea" : "hand",
+          actor.isAlterEgo
+        );
+        if (!boostInfo) return state;
+        const bc = state.villain.boostCards.find((b) => b.uid === action.boostCardUid);
+        const bcData = bc ? catalog.byCode.get(bc.code) : undefined;
+        const icons = bcData?.boost ?? 0;
+        nextAct.boostCancelledUids = [...(nextAct.boostCancelledUids ?? []), action.boostCardUid];
+        if (boostInfo.dealsBackDamage && icons > 0) {
+          bonusVillainDmg = icons;
+        }
+        effectLog = `❌ anul·la la carta d'Impuls (${icons} ★)${
+          bonusVillainDmg > 0 ? ` i torna ${bonusVillainDmg} de dany al Vilà!` : "!"
+        }`;
+      } else if (action.kind === "reduce_threat") {
+        const schInfo = getSchemePreventionInfo(cardInfo, action.source, actor.isAlterEgo);
+        if (!schInfo) return state;
+        if (schInfo.preventAll) {
+          nextAct.preventAllDamage = true;
+          effectLog = schInfo.takeDamageInstead
+            ? `🛡️ evita tota l'amenaça (recorda aplicar-te el dany equivalent)!`
+            : `🛡️ anul·la l'amenaça d'aquesta conspiració!`;
+        } else {
+          nextAct.threatReduction = (nextAct.threatReduction ?? 0) + schInfo.amount;
+          effectLog = `📋 redueix l'amenaça en -${schInfo.amount}!`;
+        }
+      }
+
+      const players = state.players.map((p) => {
+        if (p.id !== actor.id) return p;
+        const nextHand = p.hand.filter((c) => !spentHandSet.has(c.uid));
+        let nextPlay = p.playArea;
+        let nextDiscard = [...payCards.map((c) => ({ ...c, exhausted: false })), ...p.discard];
+        let nextIdUsed = p.identityAbilityUsedThisRound;
+
+        if (action.source === "hand" && cardInst) {
+          nextDiscard = [{ ...cardInst, exhausted: false }, ...nextDiscard];
+        } else if (action.source === "identity") {
+          nextIdUsed = true;
+        } else if (action.source === "playArea" && cardInst) {
+          const prevInfo =
+            action.kind === "prevent_damage"
+              ? getDamagePreventionInfo(cardInfo, "playArea", p.isAlterEgo)
+              : null;
+          const boostInfo =
+            action.kind === "cancel_boost"
+              ? canCardCancelBoost(cardInfo, "playArea", p.isAlterEgo)
+              : null;
+          const schInfo =
+            action.kind === "reduce_threat"
+              ? getSchemePreventionInfo(cardInfo, "playArea", p.isAlterEgo)
+              : null;
+
+          const consumesUse = Boolean(prevInfo?.consumesUse);
+          const discardsSelf = Boolean(
+            prevInfo?.discardsSelf || boostInfo?.discardsSelf || schInfo?.discardsSelf
+          );
+          const requiresExhaust = Boolean(
+            prevInfo?.requiresExhaust || boostInfo?.requiresExhaust
+          );
+
+          if (discardsSelf) {
+            nextPlay = p.playArea.filter((c) => c.uid !== cardInst!.uid);
+            nextDiscard = [{ ...cardInst, exhausted: false }, ...nextDiscard];
+          } else if (consumesUse) {
+            const nextCnt = Math.max(0, cardInst.counters - 1);
+            if (nextCnt === 0) {
+              nextPlay = p.playArea.filter((c) => c.uid !== cardInst!.uid);
+              nextDiscard = [{ ...cardInst, exhausted: false, counters: 0 }, ...nextDiscard];
+            } else {
+              nextPlay = p.playArea.map((c) =>
+                c.uid === cardInst!.uid
+                  ? { ...c, counters: nextCnt, exhausted: requiresExhaust ? true : c.exhausted }
+                  : c
+              );
+            }
+          } else if (requiresExhaust) {
+            nextPlay = p.playArea.map((c) =>
+              c.uid === cardInst!.uid ? { ...c, exhausted: true } : c
+            );
+          }
+        }
+
+        return {
+          ...p,
+          hand: nextHand,
+          playArea: nextPlay,
+          discard: nextDiscard,
+          identityAbilityUsedThisRound: nextIdUsed,
+          resourcePool: effectiveCost > 0 ? emptyResourcePool() : p.resourcePool,
+          nextCardCostDiscount: effectiveCost > 0 ? 0 : p.nextCardCostDiscount,
+        };
+      });
+
+      let nextState: GameState = {
+        ...state,
+        players,
+        pendingActivation: nextAct,
+        log: pushLog(state.log, actor.name, `usa "${cardInfo.name}" → ${effectLog}`, "phase"),
+        updatedAt: now,
+      };
+      if (bonusVillainDmg > 0) {
+        nextState = dealDamageToVillain(
+          nextState,
+          bonusVillainDmg,
+          `${actor.name} (${cardInfo.name})`,
+          catalog,
+          { ranged: true }
+        );
+      }
+      return nextState;
+    }
+
+    case "ATTACH_PLAY_CARD": {
+      const player = state.players.find((p) => p.id === action.playerId);
+      if (!player) return state;
+      const card = player.playArea.find((c) => c.uid === action.cardUid);
+      if (!card) return state;
+      const info = catalog.byCode.get(card.code);
+      const isUnderSurv = (info?.real_name || "").toLowerCase() === "under surveillance";
+      let nextVillain = state.villain;
+      if (
+        isUnderSurv &&
+        nextVillain &&
+        action.targetKind === "mainScheme" &&
+        card.attachedToKind !== "mainScheme"
+      ) {
+        nextVillain = {
+          ...nextVillain,
+          mainSchemeThreshold: nextVillain.mainSchemeThreshold + 4,
+        };
+      }
+      return {
+        ...state,
+        villain: nextVillain,
+        players: state.players.map((p) =>
+          p.id === player.id
+            ? {
+                ...p,
+                playArea: p.playArea.map((c) =>
+                  c.uid === card.uid
+                    ? { ...c, attachedToKind: action.targetKind, attachedToUid: action.targetUid }
+                    : c
+                ),
+              }
+            : p
+        ),
+        log: pushLog(
+          state.log,
+          player.name,
+          `vincula "${info?.name ?? card.code}" a ${
+            action.targetKind === "villain"
+              ? state.villain?.setName ?? "Vilà"
+              : action.targetKind === "mainScheme"
+              ? "Pla Principal"
+              : action.targetKind === "sideScheme"
+              ? "Pla Secundari"
+              : "Sequaç"
+          }.`
+        ),
+        updatedAt: now,
+      };
+    }
+
+    case "DISMISS_PROMPT": {
+      return { ...state, pendingPrompt: null, updatedAt: now };
+    }
+
+    case "TRIGGER_PROMPT_OPTION": {
+      const prompt = state.pendingPrompt;
+      if (!prompt) return state;
+      const opt = prompt.options.find((o) => o.id === action.optionId);
+      if (!opt) return state;
+      const player = state.players.find((p) => p.id === opt.playerId);
+      if (!player) return { ...state, pendingPrompt: null, updatedAt: now };
+
+      const baseCleared: GameState = { ...state, pendingPrompt: null, updatedAt: now };
+      if (opt.effect === "info_only") return baseCleared;
+
+      if (opt.effect === "draw_1" || opt.effect === "draw_3") {
+        const cnt = opt.effect === "draw_3" ? 3 : 1;
+        const res = drawFromPlayerDeck(player, cnt, baseCleared.log, baseCleared.villain);
+        return {
+          ...baseCleared,
+          players: baseCleared.players.map((p) => (p.id === player.id ? res.player : p)),
+          villain: res.villain,
+          log: pushLog(res.log, player.name, `${opt.label} → roba ${cnt} carta(es).`),
+        };
+      }
+
+      if (opt.effect === "draw_all_1") {
+        let logAcc = baseCleared.log;
+        let vAcc = baseCleared.villain;
+        const nextPlayers = baseCleared.players.map((p) => {
+          const r = drawFromPlayerDeck(p, 1, logAcc, vAcc);
+          logAcc = r.log;
+          vAcc = r.villain;
+          return r.player;
+        });
+        return {
+          ...baseCleared,
+          players: nextPlayers,
+          villain: vAcc,
+          log: pushLog(logAcc, player.name, `🃏 ${opt.label}!`),
+        };
+      }
+
+      if (opt.effect === "ready_hero") {
+        return {
+          ...baseCleared,
+          players: baseCleared.players.map((p) =>
+            p.id === player.id
+              ? {
+                  ...p,
+                  identityExhausted: false,
+                  playArea: opt.cardUid ? p.playArea.filter((c) => c.uid !== opt.cardUid) : p.playArea,
+                  discard:
+                    opt.cardUid && p.playArea.find((c) => c.uid === opt.cardUid)
+                      ? [
+                          { ...p.playArea.find((c) => c.uid === opt.cardUid)!, exhausted: false },
+                          ...p.discard,
+                        ]
+                      : p.discard,
+                }
+              : p
+          ),
+          log: pushLog(baseCleared.log, player.name, `⚡ ${opt.label}!`),
+        };
+      }
+
+      if (opt.effect === "stun_villain" || opt.effect === "confuse_villain") {
+        if (!baseCleared.villain) return baseCleared;
+        const vKw = getVillainKeywords(baseCleared.villain, catalog);
+        const stKind = opt.effect === "stun_villain" ? "stunned" : "confused";
+        const res = toggleStatusSmart(baseCleared.villain.status, stKind, {
+          isStalwart: vKw.stalwart,
+          isSteady: vKw.steady,
+        });
+        return {
+          ...baseCleared,
+          villain: { ...baseCleared.villain, status: res.next },
+          log: pushLog(
+            baseCleared.log,
+            player.name,
+            `${opt.label} → ${baseCleared.villain.setName} ${res.labelDelta}!`
+          ),
+        };
+      }
+
+      if (opt.effect === "damage_villain_1" || opt.effect === "damage_villain_4") {
+        const dmg = opt.effect === "damage_villain_4" ? 4 : 1;
+        return dealDamageToVillain(baseCleared, dmg, `${player.name} (${opt.label})`, catalog, {
+          ranged: true,
+        });
+      }
+
+      if (opt.effect === "counter_punch") {
+        const cpAtk = getEffectiveHeroStats(player, catalog).attack;
+        const cpCard = opt.cardUid ? player.hand.find((c) => c.uid === opt.cardUid) : undefined;
+        const afterDiscard: GameState = {
+          ...baseCleared,
+          players: baseCleared.players.map((p) =>
+            p.id === player.id && cpCard
+              ? {
+                  ...p,
+                  hand: p.hand.filter((c) => c.uid !== cpCard.uid),
+                  discard: [{ ...cpCard, exhausted: false }, ...p.discard],
+                }
+              : p
+          ),
+        };
+        return dealDamageToVillain(
+          afterDiscard,
+          cpAtk,
+          `${player.name} (Contragolpe)`,
+          catalog,
+          { ranged: true }
+        );
+      }
+
+      if (
+        opt.effect === "remove_threat_1" ||
+        opt.effect === "remove_threat_2" ||
+        opt.effect === "remove_threat_3"
+      ) {
+        const amt = opt.effect === "remove_threat_3" ? 3 : opt.effect === "remove_threat_2" ? 2 : 1;
+        return removeThreatFromTarget(
+          baseCleared,
+          { kind: "mainScheme" },
+          amt,
+          `${player.name} (${opt.label})`,
+          catalog
+        );
+      }
+
+      if (opt.effect === "heal_hero_1") {
+        return {
+          ...baseCleared,
+          players: baseCleared.players.map((p) =>
+            p.id === player.id ? { ...p, hp: Math.min(p.maxHp, p.hp + 1) } : p
+          ),
+          log: pushLog(baseCleared.log, player.name, `💚 ${opt.label}!`),
+        };
+      }
+
+      if (opt.effect === "tough_hero") {
+        const cardInHand = opt.cardUid ? player.hand.find((c) => c.uid === opt.cardUid) : undefined;
+        return {
+          ...baseCleared,
+          players: baseCleared.players.map((p) =>
+            p.id === player.id
+              ? {
+                  ...p,
+                  status: { ...p.status, tough: true },
+                  hand: cardInHand ? p.hand.filter((c) => c.uid !== cardInHand.uid) : p.hand,
+                  discard: cardInHand
+                    ? [{ ...cardInHand, exhausted: false }, ...p.discard]
+                    : p.discard,
+                }
+              : p
+          ),
+          log: pushLog(baseCleared.log, player.name, `🛡️ ${opt.label}!`),
+        };
+      }
+
+      if (opt.effect === "exhaust_and_draw" && opt.cardUid) {
+        const exhaustedP: PlayerState = {
+          ...player,
+          playArea: player.playArea.map((c) =>
+            c.uid === opt.cardUid ? { ...c, exhausted: true } : c
+          ),
+        };
+        const res = drawFromPlayerDeck(exhaustedP, 1, baseCleared.log, baseCleared.villain);
+        return {
+          ...baseCleared,
+          players: baseCleared.players.map((p) => (p.id === player.id ? res.player : p)),
+          villain: res.villain,
+          log: pushLog(res.log, player.name, `🃏 ${opt.label}!`),
+        };
+      }
+
+      if (opt.effect === "exhaust_and_thwart_1" && opt.cardUid) {
+        const nextSt: GameState = {
+          ...baseCleared,
+          players: baseCleared.players.map((p) =>
+            p.id === player.id
+              ? {
+                  ...p,
+                  playArea: p.playArea.map((c) =>
+                    c.uid === opt.cardUid ? { ...c, exhausted: true } : c
+                  ),
+                }
+              : p
+          ),
+        };
+        return removeThreatFromTarget(
+          nextSt,
+          { kind: "mainScheme" },
+          1,
+          `${player.name} (${opt.label})`,
+          catalog
+        );
+      }
+
+      return baseCleared;
+    }
+
     case "DISMISS_REVEALED_ENCOUNTER": {
       return { ...state, lastRevealedEncounter: null, updatedAt: now };
     }
@@ -3512,12 +4684,22 @@ export function applyGameAction(
       if (!alert) return state;
       const actor = state.players.find((p) => p.id === action.actorPlayerId);
       if (!actor) return state;
-      const interruptCard = actor.hand.find((c) => c.uid === action.interruptCardUid);
+      const src = action.source ?? "hand";
+      const interruptCard =
+        src === "hand"
+          ? actor.hand.find((c) => c.uid === action.interruptCardUid)
+          : actor.playArea.find((c) => c.uid === action.interruptCardUid);
       if (!interruptCard) return state;
       const interruptInfo = catalog.byCode.get(interruptCard.code);
       if (!interruptInfo) return state;
 
       const revealedInfo = catalog.byCode.get(alert.code);
+      const cancelMeta = canCardCancelRevealedEncounter(
+        interruptInfo,
+        revealedInfo,
+        actor.isAlterEgo,
+        src
+      );
       const uniquePayUids = Array.from(new Set(action.paymentCardUids)).filter(
         (u) => u !== action.interruptCardUid
       );
@@ -3525,14 +4707,13 @@ export function applyGameAction(
         .map((u) => actor.hand.find((c) => c.uid === u))
         .filter((c): c is CardInstance => Boolean(c));
 
-      const pendingDiscount = actor.nextCardCostDiscount ?? 0;
-      const effectiveCost = Math.max(
-        0,
-        (interruptInfo.cost ?? 0) - pendingDiscount - (action.costDiscount ?? 0)
-      );
+      const resCtx = buildResourceEvalContext(state, actor, catalog);
+      const pendingDiscount = src === "hand" ? actor.nextCardCostDiscount ?? 0 : 0;
+      const baseCost = src === "hand" ? interruptInfo.cost ?? 0 : cancelMeta.extraCost ?? 0;
+      const effectiveCost = Math.max(0, baseCost - pendingDiscount - (action.costDiscount ?? 0));
       const cardsPaymentTotal = paymentCards.reduce((sum, pc) => {
         const pInfo = catalog.byCode.get(pc.code);
-        return sum + getResourceValueForTarget(pInfo, interruptInfo).count;
+        return sum + getResourceValueForTarget(pInfo, interruptInfo, resCtx).count;
       }, 0);
       const existingPool = poolTotal(actor.resourcePool);
       const totalPaid = existingPool + cardsPaymentTotal + (action.bonusResources ?? 0);
@@ -3543,36 +4724,49 @@ export function applyGameAction(
           log: pushLog(
             state.log,
             actor.name,
-            `⚠️ No pots jugar "${interruptInfo.name}" (cost ${effectiveCost}): només has pagat ${totalPaid}.`,
+            `⚠️ No pots activar "${interruptInfo.name}" (cost ${effectiveCost}): només has pagat ${totalPaid}.`,
             "system"
           ),
           updatedAt: now,
         };
       }
 
-      const spentSet = new Set([action.interruptCardUid, ...paymentCards.map((c) => c.uid)]);
-      const discardedAll = [interruptCard, ...paymentCards].map((c) => ({
-        ...c,
-        exhausted: false,
-      }));
+      const spentHandSet = new Set([
+        ...(src === "hand" ? [action.interruptCardUid] : []),
+        ...paymentCards.map((c) => c.uid),
+      ]);
+      const discardedPayments = paymentCards.map((c) => ({ ...c, exhausted: false }));
 
-      // If the interrupt cancels the ENTIRE encounter card ("cancel all of its effects and discard it")
-      // and the revealed card entered play (minion/sideScheme/attachment/environment), remove it to encounterDiscard!
-      const cancelsWholeCard = /cancel all of its effects and discard it/i.test(
-        interruptInfo.real_text || ""
-      );
+      const cancelsWholeCard =
+        Boolean(cancelMeta.cancelsWholeCard) ||
+        /cancel all of its effects and discard it/i.test(interruptInfo.real_text || "");
       let nextVillain = state.villain;
       let removedCard: CardInstance | undefined;
 
-      let players = state.players.map((p) => {
+      const players = state.players.map((p) => {
         let nextP = p;
         if (p.id === actor.id) {
+          let nextPlay = p.playArea;
+          let nextDiscard = [...discardedPayments, ...p.discard];
+          if (src === "hand") {
+            nextDiscard = [{ ...interruptCard, exhausted: false }, ...nextDiscard];
+          } else {
+            if (cancelMeta.discardsSelf) {
+              nextPlay = p.playArea.filter((c) => c.uid !== interruptCard.uid);
+              nextDiscard = [{ ...interruptCard, exhausted: false }, ...nextDiscard];
+            } else if (cancelMeta.requiresExhaust) {
+              nextPlay = p.playArea.map((c) =>
+                c.uid === interruptCard.uid ? { ...c, exhausted: true } : c
+              );
+            }
+          }
           nextP = {
-            ...nextP,
-            hand: p.hand.filter((c) => !spentSet.has(c.uid)),
-            discard: [...discardedAll, ...p.discard],
-            resourcePool: emptyResourcePool(),
-            nextCardCostDiscount: 0,
+            ...p,
+            hand: p.hand.filter((c) => !spentHandSet.has(c.uid)),
+            playArea: nextPlay,
+            discard: nextDiscard,
+            resourcePool: effectiveCost > 0 ? emptyResourcePool() : p.resourcePool,
+            nextCardCostDiscount: src === "hand" ? 0 : p.nextCardCostDiscount,
           };
         }
         if (cancelsWholeCard && alert.cardUid) {
@@ -3608,11 +4802,16 @@ export function applyGameAction(
       }
 
       const payNames = paymentCards.map((c) => catalog.byCode.get(c.code)?.name ?? c.code);
-      const payDesc = action.freePlay
-        ? "gratis"
-        : `pagant ${totalPaid}/${effectiveCost}${
-            payNames.length > 0 ? ` amb ${payNames.join(" + ")}` : ""
-          }`;
+      const payDesc =
+        effectiveCost === 0
+          ? src === "playArea"
+            ? cancelMeta.discardsSelf
+              ? "descartant-la"
+              : "esgotant-la"
+            : "cost 0"
+          : `pagant ${totalPaid}/${effectiveCost}${
+              payNames.length > 0 ? ` amb ${payNames.join(" + ")}` : ""
+            }`;
       const getBehindMeHint = /the villain attacks you instead/i.test(interruptInfo.real_text || "")
         ? " ⚠️ Recorda: el vilà t'ataca a tu en lloc de la perfídia!"
         : "";
@@ -3625,7 +4824,7 @@ export function applyGameAction(
         log: pushLog(
           state.log,
           actor.name,
-          `🛡️ juga la Interrupció "${interruptInfo.name}" (${payDesc}) → ANUL·LA "${
+          `🛡️ activa la Interrupció "${interruptInfo.name}" (${payDesc}) → ANUL·LA "${
             revealedInfo?.name ?? alert.code
           }"!${getBehindMeHint}`,
           "phase"
@@ -4250,6 +5449,7 @@ export function applyGameAction(
         const readied: PlayerState = {
           ...p,
           identityExhausted: false,
+          basicReadyUsedThisPhase: false,
           resourcePool: emptyResourcePool(),
           nextCardCostDiscount: 0,
           playArea: p.playArea.map((c) => ({ ...c, exhausted: false })),
@@ -4318,6 +5518,7 @@ export function applyGameAction(
         ...p,
         flippedThisRound: false,
         identityAbilityUsedThisRound: false,
+        basicReadyUsedThisPhase: false,
         nextCardCostDiscount: 0,
         resourcePool: emptyResourcePool(),
       }));

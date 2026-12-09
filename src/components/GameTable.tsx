@@ -46,6 +46,7 @@ import type {
   StatusTokens,
 } from "@/types/marvel";
 import {
+  buildResourceEvalContext,
   countGlobalAmplifyIcons,
   countGlobalHazardIcons,
   emptyResourcePool,
@@ -53,6 +54,7 @@ import {
   getHeroKeywords,
   getMissingTeamUpCharacters,
   getVillainKeywords,
+  isNamedCharacterInPlay,
   poolTotal,
   type AttackTarget,
   type CardZone,
@@ -71,6 +73,7 @@ import {
   getResourceValueForTarget,
   getRetaliateValue,
   getStatusCount,
+  getUpgradeAttachmentTargetKind,
   getVictoryPoints,
   hasCrisisIcon,
   hasGuardKeyword,
@@ -86,6 +89,7 @@ import { CardVisual } from "@/components/CardVisual";
 import { CardInspectorModal } from "@/components/CardInspectorModal";
 import { VillainActivationBanner } from "@/components/VillainActivationBanner";
 import { RevealedEncounterModal } from "@/components/RevealedEncounterModal";
+import { QuickResponseToast } from "@/components/QuickResponseToast";
 import { PhaseReferenceBar } from "@/components/PhaseReferenceBar";
 import { CampaignLogModal } from "@/components/CampaignLogModal";
 import {
@@ -298,6 +302,17 @@ export function GameTable({
   const totalVictoryPoints = victoryCards.reduce(
     (sum, ci) => sum + getVictoryPoints(catalog.byCode.get(ci.code)),
     0
+  );
+  const allAttachedPlayerUpgrades = players.flatMap((p) =>
+    p.playArea
+      .filter((c) => Boolean(c.attachedToKind))
+      .map((c) => ({ owner: p, card: c, info: catalog.byCode.get(c.code) }))
+  );
+  const villainAttachedUpgrades = allAttachedPlayerUpgrades.filter(
+    (u) => u.card.attachedToKind === "villain"
+  );
+  const mainSchemeAttachedUpgrades = allAttachedPlayerUpgrades.filter(
+    (u) => u.card.attachedToKind === "mainScheme"
   );
   const isPickingAttackTarget = pendingTarget?.kind === "attack";
   const isPickingThwartTarget = pendingTarget?.kind === "thwart";
@@ -676,6 +691,17 @@ export function GameTable({
             />
           )}
 
+          {/* QUICK RESPONSE / TRIGGER PROMPT TOAST (E6, E8, E9, E11, E13) */}
+          {state.pendingPrompt && (
+            <QuickResponseToast
+              prompt={state.pendingPrompt}
+              onTriggerOption={(optionId) =>
+                onDispatch({ type: "TRIGGER_PROMPT_OPTION", optionId })
+              }
+              onDismiss={() => onDispatch({ type: "DISMISS_PROMPT" })}
+            />
+          )}
+
           {/* TARGET SELECTION BANNER */}
           {pendingTarget && (
             <div
@@ -895,6 +921,20 @@ export function GameTable({
                         )}
                       </div>
                     )}
+                    {villainAttachedUpgrades.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {villainAttachedUpgrades.map((u) => (
+                          <button
+                            key={u.card.uid}
+                            onClick={() => u.info && setModalCard(u.info)}
+                            className="px-1.5 py-0.5 rounded bg-purple-600/30 hover:bg-purple-500/45 border border-purple-400/60 text-[10px] font-black text-purple-100 cursor-pointer"
+                            title={`Millora de ${u.owner.name} vinculada al Vilà`}
+                          >
+                            📎 {u.info?.name ?? u.card.code}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {/* Villain HP */}
@@ -1025,6 +1065,20 @@ export function GameTable({
                     <h3 className="text-base font-black text-white leading-tight">
                       {mainSchemeCard?.name ?? "Pla Principal"}
                     </h3>
+                    {mainSchemeAttachedUpgrades.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {mainSchemeAttachedUpgrades.map((u) => (
+                          <button
+                            key={u.card.uid}
+                            onClick={() => u.info && setModalCard(u.info)}
+                            className="px-1.5 py-0.5 rounded bg-purple-600/30 hover:bg-purple-500/45 border border-purple-400/60 text-[10px] font-black text-purple-100 cursor-pointer"
+                            title={`Millora de ${u.owner.name} vinculada al Pla Principal`}
+                          >
+                            📎 {u.info?.name ?? u.card.code}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="bg-slate-950/80 border border-amber-500/35 rounded-xl p-2 space-y-1.5">
@@ -1391,6 +1445,22 @@ export function GameTable({
                                 ⚠️ CRISI
                               </span>
                             )}
+                            {allAttachedPlayerUpgrades
+                              .filter(
+                                (u) =>
+                                  u.card.attachedToKind === "sideScheme" &&
+                                  u.card.attachedToUid === ss.uid
+                              )
+                              .map((u) => (
+                                <button
+                                  key={u.card.uid}
+                                  onClick={() => u.info && setModalCard(u.info)}
+                                  className="px-1.5 py-0.5 rounded bg-purple-600/30 hover:bg-purple-500/45 border border-purple-400/60 text-[9px] font-black text-purple-100 cursor-pointer"
+                                  title={`Millora de ${u.owner.name} vinculada a aquest pla`}
+                                >
+                                  📎 {u.info?.name ?? u.card.code}
+                                </button>
+                              ))}
                             <div className="flex items-center gap-1">
                               <button
                                 onClick={() =>
@@ -1570,6 +1640,26 @@ export function GameTable({
                           {eff.handSize}
                         </span>
                       </span>
+                      {player.alterEgoCode === "14001b" &&
+                        (isNamedCharacterInPlay(state, "Wanda Maximoff", catalog) ||
+                          isNamedCharacterInPlay(state, "Scarlet Witch", catalog)) && (
+                          <span
+                            className="px-1.5 py-0.5 rounded bg-fuchsia-500/25 border border-fuchsia-400/60 text-[10px] font-black text-fuchsia-200"
+                            title="Sinergia Wanda Maximoff en joc: Pietro roba 3 cartes amb la seva habilitat"
+                          >
+                            ✨ Wanda en joc
+                          </span>
+                        )}
+                      {player.alterEgoCode === "15001b" &&
+                        (isNamedCharacterInPlay(state, "Pietro Maximoff", catalog) ||
+                          isNamedCharacterInPlay(state, "Quicksilver", catalog)) && (
+                          <span
+                            className="px-1.5 py-0.5 rounded bg-cyan-500/25 border border-cyan-400/60 text-[10px] font-black text-cyan-200"
+                            title="Sinergia Pietro Maximoff en joc"
+                          >
+                            ✨ Pietro en joc
+                          </span>
+                        )}
                       {state.epicAreasEnabled && (
                         <select
                           value={player.areaLabel ?? "Àrea A"}
@@ -2243,6 +2333,22 @@ export function GameTable({
                                 <div className="text-[10px] font-bold text-rose-300">
                                   PV: {remHp}/{maxHp}
                                 </div>
+                                {allAttachedPlayerUpgrades
+                                  .filter(
+                                    (u) =>
+                                      u.card.attachedToKind === "minion" &&
+                                      u.card.attachedToUid === m.uid
+                                  )
+                                  .map((u) => (
+                                    <button
+                                      key={u.card.uid}
+                                      onClick={() => u.info && setModalCard(u.info)}
+                                      className="px-1.5 py-0.5 rounded bg-purple-600/30 hover:bg-purple-500/45 border border-purple-400/60 text-[8px] font-black text-purple-100 cursor-pointer"
+                                      title={`Millora de ${u.owner.name} vinculada a aquest sequaç`}
+                                    >
+                                      📎 {u.info?.name ?? u.card.code}
+                                    </button>
+                                  ))}
                                 <div className="flex items-center gap-1">
                                   <button
                                     onClick={() =>
@@ -2393,6 +2499,7 @@ export function GameTable({
                             const cMods = getCardStatModifiers(info);
                             const cRes = getCardResourceAbility(info);
                             const cCost = getCardCostReductionAbility(info);
+                            const attachTargetKind = getUpgradeAttachmentTargetKind(info);
                             const modBadges: string[] = [];
                             if (cMods.thwart) modBadges.push(`${cMods.thwart > 0 ? "+" : ""}${cMods.thwart} INT`);
                             if (cMods.attack) modBadges.push(`${cMods.attack > 0 ? "+" : ""}${cMods.attack} ATC`);
@@ -2472,6 +2579,110 @@ export function GameTable({
                                         {b}
                                       </span>
                                     ))}
+                                  </div>
+                                )}
+
+                                {/* E7: Upgrade Attachment Badge & Attach Selector (Spider-Tracer, Webbed Up, Followed, Under Surveillance...) */}
+                                {attachTargetKind && (
+                                  <div className="flex flex-wrap justify-center gap-1 max-w-[125px]">
+                                    {pc.attachedToKind ? (
+                                      <span
+                                        className="px-1.5 py-0.5 rounded bg-purple-600/30 border border-purple-400/60 text-[8px] font-black text-purple-100"
+                                        title="Millora vinculada automàticament"
+                                      >
+                                        📎{" "}
+                                        {pc.attachedToKind === "villain"
+                                          ? "Vilà"
+                                          : pc.attachedToKind === "mainScheme"
+                                          ? "Pla Principal"
+                                          : pc.attachedToKind === "sideScheme"
+                                          ? catalog.byCode.get(
+                                              villain.sideSchemes.find(
+                                                (s) => s.uid === pc.attachedToUid
+                                              )?.code ?? ""
+                                            )?.name ?? "Pla sec."
+                                          : catalog.byCode.get(
+                                              allMinionsInPlay.find(
+                                                (m) => m.minion.uid === pc.attachedToUid
+                                              )?.minion.code ?? ""
+                                            )?.name ?? "Sequaç"}
+                                      </span>
+                                    ) : editable ? (
+                                      <>
+                                        {attachTargetKind === "mainScheme" && (
+                                          <button
+                                            onClick={() =>
+                                              onDispatch({
+                                                type: "ATTACH_PLAY_CARD",
+                                                playerId: player.id,
+                                                cardUid: pc.uid,
+                                                targetKind: "mainScheme",
+                                              })
+                                            }
+                                            className="px-1.5 py-0.5 rounded bg-purple-600/40 hover:bg-purple-500/65 border border-purple-300/60 text-[8px] font-black text-purple-100 cursor-pointer"
+                                          >
+                                            📎 Vincular al Pla
+                                          </button>
+                                        )}
+                                        {attachTargetKind === "enemy" && (
+                                          <button
+                                            onClick={() =>
+                                              onDispatch({
+                                                type: "ATTACH_PLAY_CARD",
+                                                playerId: player.id,
+                                                cardUid: pc.uid,
+                                                targetKind: "villain",
+                                              })
+                                            }
+                                            className="px-1.5 py-0.5 rounded bg-purple-600/40 hover:bg-purple-500/65 border border-purple-300/60 text-[8px] font-black text-purple-100 cursor-pointer"
+                                          >
+                                            📎 Vilà
+                                          </button>
+                                        )}
+                                        {(attachTargetKind === "minion" ||
+                                          attachTargetKind === "enemy") &&
+                                          allMinionsInPlay.map(({ minion, info: mInfo }) => (
+                                            <button
+                                              key={minion.uid}
+                                              onClick={() =>
+                                                onDispatch({
+                                                  type: "ATTACH_PLAY_CARD",
+                                                  playerId: player.id,
+                                                  cardUid: pc.uid,
+                                                  targetKind: "minion",
+                                                  targetUid: minion.uid,
+                                                })
+                                              }
+                                              className="px-1.5 py-0.5 rounded bg-orange-600/40 hover:bg-orange-500/65 border border-orange-300/60 text-[8px] font-black text-orange-100 cursor-pointer truncate max-w-[115px]"
+                                              title={`Vincular a ${mInfo?.name ?? minion.code}`}
+                                            >
+                                              📎 {mInfo?.name ?? "Sequaç"}
+                                            </button>
+                                          ))}
+                                        {attachTargetKind === "sideScheme" &&
+                                          villain.sideSchemes.map((ss) => {
+                                            const ssInfo = catalog.byCode.get(ss.code);
+                                            return (
+                                              <button
+                                                key={ss.uid}
+                                                onClick={() =>
+                                                  onDispatch({
+                                                    type: "ATTACH_PLAY_CARD",
+                                                    playerId: player.id,
+                                                    cardUid: pc.uid,
+                                                    targetKind: "sideScheme",
+                                                    targetUid: ss.uid,
+                                                  })
+                                                }
+                                                className="px-1.5 py-0.5 rounded bg-amber-600/40 hover:bg-amber-500/65 border border-amber-300/60 text-[8px] font-black text-amber-100 cursor-pointer truncate max-w-[115px]"
+                                                title={`Vincular a ${ssInfo?.name ?? ss.code}`}
+                                              >
+                                                📎 {ssInfo?.name ?? "Pla sec."}
+                                              </button>
+                                            );
+                                          })}
+                                      </>
+                                    ) : null}
                                   </div>
                                 )}
 
@@ -2716,15 +2927,138 @@ export function GameTable({
               )
             : 0;
 
+          const resCtx = buildResourceEvalContext(state, controlledPlayer, catalog);
+
           const selectedPayTotal =
             activePending && pendingTargetInfo
               ? activePending.paymentUids.reduce((sum, uidPay) => {
                   const inst = controlledPlayer.hand.find((c) => c.uid === uidPay);
                   if (!inst) return sum;
                   const pInfo = catalog.byCode.get(inst.code);
-                  return sum + getResourceValueForTarget(pInfo, pendingTargetInfo).count;
+                  return sum + getResourceValueForTarget(pInfo, pendingTargetInfo, resCtx).count;
                 }, 0)
               : 0;
+
+          // Ready table / identity resource & cost-reduction generators for 1-click inline payment!
+          const controlledActiveIdCode =
+            controlledPlayer.identityForms && controlledPlayer.identityForms.length > 2
+              ? controlledPlayer.identityForms[controlledPlayer.currentFormIndex ?? 0] ??
+                (controlledPlayer.isAlterEgo
+                  ? controlledPlayer.alterEgoCode
+                  : controlledPlayer.heroCode)
+              : controlledPlayer.isAlterEgo
+              ? controlledPlayer.alterEgoCode
+              : controlledPlayer.heroCode;
+          const controlledIdCard = catalog.byCode.get(controlledActiveIdCode);
+          const controlledIdRes = getCardResourceAbility(controlledIdCard);
+          const controlledIdCost = getCardCostReductionAbility(controlledIdCard);
+          const readyPaymentHelpers: Array<{
+            id: string;
+            label: string;
+            title: string;
+            kind: "res" | "cost";
+            onTrigger: () => void;
+          }> = [];
+          const resIconMap = { energy: "⚡", physical: "✊", mental: "🧠", wild: "✨" } as const;
+
+          if (controlledIdRes) {
+            const used = Boolean(
+              (controlledIdRes.oncePerRound && controlledPlayer.identityAbilityUsedThisRound) ||
+                (controlledIdRes.requiresExhaust && controlledPlayer.identityExhausted)
+            );
+            if (!used) {
+              const icon = resIconMap[controlledIdRes.resource].repeat(controlledIdRes.amount);
+              readyPaymentHelpers.push({
+                id: "id_res",
+                label: `${controlledIdCard?.name ?? "Identitat"} +${icon}`,
+                title: `Activar habilitat de recurs de ${controlledIdCard?.name}`,
+                kind: "res",
+                onTrigger: () =>
+                  onDispatch({
+                    type: "USE_RESOURCE_ABILITY",
+                    playerId: controlledPlayer.id,
+                    source: "identity",
+                  }),
+              });
+            }
+          }
+          if (controlledIdCost) {
+            const used = Boolean(
+              (controlledIdCost.oncePerRound && controlledPlayer.identityAbilityUsedThisRound) ||
+                (controlledIdCost.requiresExhaust && controlledPlayer.identityExhausted)
+            );
+            if (!used) {
+              readyPaymentHelpers.push({
+                id: "id_cost",
+                label: `${controlledIdCard?.name ?? "Identitat"} -${controlledIdCost.amount} Cost`,
+                title: `Activar reducció de cost (${controlledIdCost.hint ?? "següent carta"})`,
+                kind: "cost",
+                onTrigger: () =>
+                  onDispatch({
+                    type: "USE_COST_REDUCTION",
+                    playerId: controlledPlayer.id,
+                    source: "identity",
+                  }),
+              });
+            }
+          }
+          for (const pc of controlledPlayer.playArea) {
+            const pInfo = catalog.byCode.get(pc.code);
+            const pRes = getCardResourceAbility(pInfo);
+            if (pRes) {
+              const wrongForm =
+                (pRes.formOnly === "hero" && controlledPlayer.isAlterEgo) ||
+                (pRes.formOnly === "alter_ego" && !controlledPlayer.isAlterEgo);
+              const disabled = Boolean(
+                (pRes.requiresExhaust && pc.exhausted) ||
+                  (pRes.consumesUse && pc.counters <= 0) ||
+                  wrongForm
+              );
+              if (!disabled) {
+                const icon =
+                  pRes.specialMode === "top_discard"
+                    ? "♻️"
+                    : pRes.specialMode === "weather_deck"
+                    ? "🌦️"
+                    : resIconMap[pRes.resource].repeat(pRes.amount);
+                readyPaymentHelpers.push({
+                  id: `res_${pc.uid}`,
+                  label: `${pInfo?.name ?? pc.code} +${icon}`,
+                  title: `Generar ${icon} amb ${pInfo?.name}`,
+                  kind: "res",
+                  onTrigger: () =>
+                    onDispatch({
+                      type: "USE_RESOURCE_ABILITY",
+                      playerId: controlledPlayer.id,
+                      source: "playArea",
+                      cardUid: pc.uid,
+                    }),
+                });
+              }
+            }
+            const pCost = getCardCostReductionAbility(pInfo);
+            if (pCost) {
+              const wrongForm =
+                (pCost.formOnly === "hero" && controlledPlayer.isAlterEgo) ||
+                (pCost.formOnly === "alter_ego" && !controlledPlayer.isAlterEgo);
+              const disabled = Boolean((pCost.requiresExhaust && pc.exhausted) || wrongForm);
+              if (!disabled) {
+                readyPaymentHelpers.push({
+                  id: `cost_${pc.uid}`,
+                  label: `${pInfo?.name ?? pc.code} -${pCost.amount} Cost`,
+                  title: `Reduir cost amb ${pInfo?.name} (${pCost.hint ?? "següent carta"})`,
+                  kind: "cost",
+                  onTrigger: () =>
+                    onDispatch({
+                      type: "USE_COST_REDUCTION",
+                      playerId: controlledPlayer.id,
+                      source: "playArea",
+                      cardUid: pc.uid,
+                    }),
+                });
+              }
+            }
+          }
 
           const totalPaid =
             currentPoolTotal + selectedPayTotal + (activePending?.bonusResources ?? 0);
@@ -2814,9 +3148,31 @@ export function GameTable({
                       </span>
                     )}
                     <span className="text-[11px] text-slate-300 hidden sm:inline">
-                      Fes clic a les cartes de la mà que vulguis descartar per pagar.
+                      Fes clic a les cartes de la mà o usa habilitats de taula per pagar.
                     </span>
                   </div>
+
+                  {readyPaymentHelpers.length > 0 && (
+                    <div className="w-full flex flex-wrap items-center gap-1.5 pt-1 border-t border-amber-400/25">
+                      <span className="text-[10px] font-black uppercase text-amber-200/80">
+                        Generadors en joc:
+                      </span>
+                      {readyPaymentHelpers.map((h) => (
+                        <button
+                          key={h.id}
+                          onClick={h.onTrigger}
+                          title={h.title}
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-black cursor-pointer border ${
+                            h.kind === "res"
+                              ? "bg-amber-500/25 hover:bg-amber-500/45 border-amber-400/70 text-amber-100"
+                              : "bg-sky-500/25 hover:bg-sky-500/45 border-sky-400/70 text-sky-100"
+                          }`}
+                        >
+                          {h.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
@@ -2903,49 +3259,30 @@ export function GameTable({
                     La teva Mà — {controlledPlayer.name} ({controlledPlayer.hand.length})
                   </span>
 
-                  {/* Resource Pool Controls */}
-                  {canControl(controlledPlayer.id) && (
-                    <div className="flex items-center gap-1 bg-slate-900/90 border border-slate-800 rounded-lg px-2 py-0.5 text-[10px]">
-                      <span className="text-slate-400 font-bold">Reserva ({currentPoolTotal}):</span>
-                      {(
-                        [
-                          ["energy", "⚡"],
-                          ["physical", "✊"],
-                          ["mental", "🧠"],
-                          ["wild", "✨"],
-                        ] as const
-                      ).map(([resKey, icon]) => (
-                        <button
-                          key={resKey}
-                          onClick={() =>
-                            onDispatch({
-                              type: "ADD_POOL_RESOURCE",
-                              playerId: controlledPlayer.id,
-                              resource: resKey,
-                              delta: 1,
-                            })
-                          }
-                          className="px-1 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold cursor-pointer"
-                          title={`Generar +1 recurs ${resKey} (habilitat de taula)`}
-                        >
-                          {icon}
-                          {playerPool[resKey] > 0 ? playerPool[resKey] : "+"}
-                        </button>
-                      ))}
-                      {currentPoolTotal > 0 && (
-                        <button
-                          onClick={() =>
-                            onDispatch({
-                              type: "CLEAR_RESOURCE_POOL",
-                              playerId: controlledPlayer.id,
-                            })
-                          }
-                          className="ml-0.5 text-slate-400 hover:text-red-300 cursor-pointer"
-                          title="Buidar reserva"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      )}
+                  {/* Active Resource Pool Pill (only shown when pool > 0 — Play-then-Pay official flow!) */}
+                  {canControl(controlledPlayer.id) && currentPoolTotal > 0 && (
+                    <div className="flex items-center gap-1 bg-amber-500/20 border border-amber-400/60 rounded-lg px-2 py-0.5 text-[10px]">
+                      <span className="text-amber-200 font-black">
+                        Reserva ({currentPoolTotal}):
+                      </span>
+                      <span className="text-white font-bold">
+                        {playerPool.energy > 0 ? "⚡".repeat(playerPool.energy) : ""}
+                        {playerPool.physical > 0 ? "✊".repeat(playerPool.physical) : ""}
+                        {playerPool.mental > 0 ? "🧠".repeat(playerPool.mental) : ""}
+                        {playerPool.wild > 0 ? "✨".repeat(playerPool.wild) : ""}
+                      </span>
+                      <button
+                        onClick={() =>
+                          onDispatch({
+                            type: "CLEAR_RESOURCE_POOL",
+                            playerId: controlledPlayer.id,
+                          })
+                        }
+                        className="ml-0.5 text-amber-200 hover:text-red-300 cursor-pointer"
+                        title="Buidar reserva"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
                     </div>
                   )}
 
@@ -3013,8 +3350,9 @@ export function GameTable({
                       );
                       const payEval =
                         activePending && pendingTargetInfo && !isTargetOfPayment
-                          ? getResourceValueForTarget(info, pendingTargetInfo)
+                          ? getResourceValueForTarget(info, pendingTargetInfo, resCtx)
                           : null;
+                      const payBlocked = Boolean(payEval?.blockedReason);
                       const printedRes = getCardResources(info);
                       const formReq = getEventFormRestriction(info);
                       const blockedByForm =
@@ -3059,7 +3397,7 @@ export function GameTable({
                               }`}
                               onClick={() => {
                                 if (activePending && !isTargetOfPayment) {
-                                  togglePaymentCard(hc.uid);
+                                  if (!payBlocked) togglePaymentCard(hc.uid);
                                 } else if (info) {
                                   setModalCard(info);
                                 }
@@ -3094,10 +3432,21 @@ export function GameTable({
                                   <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-black shadow">
                                     ✓ +{payEval?.count ?? 0}
                                   </span>
+                                ) : payBlocked ? (
+                                  <span
+                                    className="px-1.5 py-0.5 rounded bg-red-950/95 border border-red-400/70 text-red-200 text-[9px] font-black shadow"
+                                    title={payEval?.blockedReason}
+                                  >
+                                    🚫 {payEval?.blockedReason}
+                                  </span>
                                 ) : (
                                   <span className="px-1.5 py-0.5 rounded bg-slate-950/90 border border-slate-600 text-slate-200 text-[9px] font-bold shadow">
                                     +{payEval?.count ?? 0}
-                                    {payEval?.doubledByAspect ? " (×2!)" : ""}
+                                    {payEval?.bonusLabel
+                                      ? ` (${payEval.bonusLabel})`
+                                      : payEval?.doubledByAspect
+                                      ? " (×2!)"
+                                      : ""}
                                   </span>
                                 )}
                               </div>
@@ -3113,20 +3462,26 @@ export function GameTable({
                                 </span>
                               ) : (
                                 <button
+                                  disabled={payBlocked}
                                   onClick={() => togglePaymentCard(hc.uid)}
-                                  className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                                  title={payEval?.blockedReason}
+                                  className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                                     isSelectedToPay
                                       ? "bg-amber-500 text-slate-950"
                                       : "bg-slate-800 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40"
                                   }`}
                                 >
-                                  {isSelectedToPay ? "Traure" : `Pagar (+${payEval?.count ?? 0})`}
+                                  {payBlocked
+                                    ? "No disp."
+                                    : isSelectedToPay
+                                    ? "Traure"
+                                    : `Pagar (+${payEval?.count ?? 0})`}
                                 </button>
                               )}
                             </div>
                           ) : (
                             <div className="flex items-center gap-1">
-                              {!isResourceCard && (
+                              {!isResourceCard ? (
                                 <button
                                   disabled={blockedByForm || blockedByTeamUp || blockedByPssLimit}
                                   onClick={() => startPlayCard(hc, info)}
@@ -3140,7 +3495,7 @@ export function GameTable({
                                       ? `Carta d'Aliança: falten en joc ${missingTeamUp.join(", ")}`
                                       : blockedByPssLimit
                                       ? "Només es pot jugar 1 Pla Secundari de Jugador per ronda"
-                                      : "Jugar carta (o arrossega-la a la Zona de Joc)"
+                                      : "Jugar carta (declares la carta i pagues després)"
                                   }
                                 >
                                   {blockedByForm
@@ -3153,8 +3508,15 @@ export function GameTable({
                                     ? "1/ronda"
                                     : `Jugar${info?.cost ? ` (${info.cost})` : ""}`}
                                 </button>
+                              ) : (
+                                <span
+                                  className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-[10px] font-bold text-amber-200"
+                                  title="Carta de Recurs: fes clic a «Jugar» en una altra carta i selecciona aquesta per pagar el cost (aplica automàticament ×2, variables i efectes)"
+                                >
+                                  ⚡ Recurs
+                                </span>
                               )}
-                              {needsHandTrim && excessHandCount > 0 ? (
+                              {needsHandTrim && excessHandCount > 0 && (
                                 <button
                                   onClick={() =>
                                     onDispatch({
@@ -3167,21 +3529,6 @@ export function GameTable({
                                   className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-[10px] font-bold text-white cursor-pointer"
                                 >
                                   Descartar
-                                </button>
-                              ) : (
-                                <button
-                                  onClick={() =>
-                                    onDispatch({
-                                      type: "PLAY_CARD_FROM_HAND",
-                                      playerId: controlledPlayer.id,
-                                      cardUid: hc.uid,
-                                      mode: "resource",
-                                    })
-                                  }
-                                  className="px-1.5 py-0.5 rounded bg-amber-500/25 hover:bg-amber-500/45 text-[10px] font-bold text-amber-200 cursor-pointer"
-                                  title="Descartar per afegir els seus recursos a la reserva"
-                                >
-                                  {isResourceCard ? `Recurs (+${printedRes.total})` : "Rec"}
                                 </button>
                               )}
                               <button
@@ -3452,6 +3799,7 @@ export function GameTable({
       {/* REVEALED ENCOUNTER / WHEN REVEALED POPUP */}
       <RevealedEncounterModal
         alert={state.lastRevealedEncounter}
+        state={state}
         catalog={catalog}
         players={players}
         controlledPlayerId={controlledPlayer.id}
