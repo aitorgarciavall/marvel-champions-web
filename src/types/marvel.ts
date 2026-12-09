@@ -289,6 +289,26 @@ export interface CustomSavedDeck {
   updatedAt: number;
 }
 
+export interface PendingEventTargetState {
+  id: string;
+  playerId: string;
+  cardCode: string;
+  cardName: string;
+  kind: "attack" | "thwart";
+  targetScope: "enemy" | "minion" | "villain" | "scheme" | "mainScheme" | "sideScheme";
+  amount: number;
+  isAttack?: boolean;
+  isThwart?: boolean;
+  overkill?: boolean;
+  piercing?: boolean;
+  ranged?: boolean;
+  ignoresCrisis?: boolean;
+  stunTarget?: boolean;
+  confuseTarget?: boolean;
+  bonusDraw?: number;
+  note?: string;
+}
+
 export interface GameState {
   roomId: string;
   status: "lobby" | "playing";
@@ -305,6 +325,7 @@ export interface GameState {
   players: PlayerState[];
   villain: VillainState | null;
   pendingActivation?: VillainActivationState | null;
+  pendingEventTarget?: PendingEventTargetState | null;
   lastRevealedEncounter?: RevealedEncounterAlert | null;
   pendingPrompt?: GamePromptAlert | null;
   pendingHandTrim?: string[];

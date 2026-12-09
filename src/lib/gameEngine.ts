@@ -8,6 +8,7 @@ import type {
   GamePromptOption,
   GameState,
   LobbyPlayer,
+  PendingEventTargetState,
   PlayerAspect,
   PlayerDeckChoice,
   PlayerState,
@@ -29,6 +30,7 @@ import {
   getCardStatModifiers,
   getDamagePreventionInfo,
   getEncounterTriggeredActivation,
+  getEventAutoEffect,
   getEventFormRestriction,
   getHazardIconCount,
   getHinderAmount,
@@ -355,6 +357,54 @@ export function buildResourceEvalContext(
   };
 }
 
+export interface MinionLabelInfo {
+  fullName: string;
+  baseName: string;
+  tag: string | null;
+  ownerPlayerId: string;
+  ownerName: string;
+}
+
+/**
+ * Assigns stable, unambiguous identifiers (#1, #2, #3...) to any duplicated minions on the table
+ * (whether engaged with the same player or spread across multiple players) so both the board
+ * and target-selection prompts clearly distinguish identical minions!
+ */
+export function buildMinionLabels(
+  players: PlayerState[],
+  catalog: CardCatalogIndex
+): Map<string, MinionLabelInfo> {
+  const countsByName = new Map<string, number>();
+  for (const p of players) {
+    for (const m of p.engagedMinions) {
+      const baseName = catalog.byCode.get(m.code)?.name ?? m.code;
+      const key = baseName.toLowerCase();
+      countsByName.set(key, (countsByName.get(key) ?? 0) + 1);
+    }
+  }
+
+  const seenByName = new Map<string, number>();
+  const result = new Map<string, MinionLabelInfo>();
+  for (const p of players) {
+    for (const m of p.engagedMinions) {
+      const baseName = catalog.byCode.get(m.code)?.name ?? m.code;
+      const key = baseName.toLowerCase();
+      const total = countsByName.get(key) ?? 1;
+      const idx = (seenByName.get(key) ?? 0) + 1;
+      seenByName.set(key, idx);
+      const tag = total > 1 ? `#${idx}` : null;
+      result.set(m.uid, {
+        fullName: tag ? `${baseName} ${tag}` : baseName,
+        baseName,
+        tag,
+        ownerPlayerId: p.id,
+        ownerName: p.name,
+      });
+    }
+  }
+  return result;
+}
+
 export function isNamedCharacterInPlay(
   state: GameState,
   characterName: string,
@@ -615,6 +665,12 @@ export type GameAction =
     }
   | { type: "TRIGGER_PROMPT_OPTION"; optionId: string }
   | { type: "DISMISS_PROMPT" }
+  | {
+      type: "RESOLVE_EVENT_TARGET";
+      attackTarget?: AttackTarget;
+      thwartTarget?: ThwartTarget;
+    }
+  | { type: "CANCEL_EVENT_TARGET" }
   | {
       type: "UPDATE_ACTIVATION";
       defenseMode?: "undefended" | "hero" | "ally";
@@ -1093,7 +1149,9 @@ function dealDamageToTarget(
   if (!owner || !minion) return state;
 
   const info = catalog.byCode.get(minion.code);
-  const mName = info?.name ?? minion.code;
+  const mLabels = buildMinionLabels(state.players, catalog);
+  const mLabel = mLabels.get(minion.uid);
+  const mName = mLabel?.fullName ?? info?.name ?? minion.code;
   const mRetaliate = getRetaliateValue(info);
 
   if (minion.status.tough && !opts?.piercing) {
@@ -2757,7 +2815,22 @@ export function applyGameAction(
             (action.bonusResources ?? 0) > 0 ? ` + ${action.bonusResources} habilitat` : ""
           }`;
 
-      return {
+      // Compute paid resource types (from discarded payment cards + consumed pool) for conditional event bonuses
+      const paidRes = {
+        energy: (player.resourcePool?.energy ?? 0),
+        physical: (player.resourcePool?.physical ?? 0),
+        mental: (player.resourcePool?.mental ?? 0),
+        wild: (player.resourcePool?.wild ?? 0),
+      };
+      for (const pc of paymentCards) {
+        const pr = getCardResources(catalog.byCode.get(pc.code));
+        paidRes.energy += pr.energy;
+        paidRes.physical += pr.physical;
+        paidRes.mental += pr.mental;
+        paidRes.wild += pr.wild;
+      }
+
+      let afterPlayState: GameState = {
         ...state,
         players,
         villain: nextVillain,
@@ -2775,6 +2848,237 @@ export function applyGameAction(
         ),
         updatedAt: now,
       };
+
+      // Automatic resolution for targeted Attack / Thwart Events (e.g. Swinging Web Kick 8 dmg, Uppercut, For Justice!...)
+      if (isEvent && afterPlayState.villain) {
+        const evEff = getEventAutoEffect(targetInfo, paidRes);
+        const updatedPlayer = afterPlayState.players.find((p) => p.id === player.id);
+        if (evEff && updatedPlayer) {
+          const heroKw = getHeroKeywords(updatedPlayer, catalog);
+
+          if (evEff.kind === "attack") {
+            // Official rule: Stunned cancels an (attack) event and discards Stunned!
+            if (evEff.isAttack && isStatusEffective(updatedPlayer.status, "stunned", heroKw.steady)) {
+              afterPlayState = {
+                ...afterPlayState,
+                players: afterPlayState.players.map((p) =>
+                  p.id === updatedPlayer.id
+                    ? { ...p, status: clearStatusKind(p.status, "stunned") }
+                    : p
+                ),
+                log: pushLog(
+                  afterPlayState.log,
+                  updatedPlayer.name,
+                  `estava ATORDIT! Es descarta la fitxa i l'atac de "${targetInfo.name}" queda anul·lat.`
+                ),
+              };
+            } else {
+              const attackableMinions = afterPlayState.players
+                .filter(
+                  (p) =>
+                    !afterPlayState.epicAreasEnabled ||
+                    (p.areaLabel ?? "Àrea A") === (updatedPlayer.areaLabel ?? "Àrea A")
+                )
+                .flatMap((p) =>
+                  p.engagedMinions.map((m) => ({ ownerPlayerId: p.id, minion: m }))
+                );
+              const guardMinion = updatedPlayer.engagedMinions.find((m) =>
+                hasGuardKeyword(catalog.byCode.get(m.code))
+              );
+
+              const pendingSpec: PendingEventTargetState = {
+                id: uid("ev"),
+                playerId: updatedPlayer.id,
+                cardCode: targetInfo.code,
+                cardName: targetInfo.name,
+                kind: "attack",
+                targetScope: evEff.targetScope,
+                amount: evEff.amount,
+                isAttack: evEff.isAttack,
+                overkill: evEff.overkill,
+                piercing: evEff.piercing,
+                ranged: evEff.ranged,
+                stunTarget: evEff.stunTarget,
+                confuseTarget: evEff.confuseTarget,
+                bonusDraw: evEff.bonusDraw,
+                note: evEff.note,
+              };
+
+              if (evEff.targetScope === "villain") {
+                if (evEff.isAttack && guardMinion) {
+                  const gName = catalog.byCode.get(guardMinion.code)?.name ?? "Sequaç";
+                  afterPlayState = {
+                    ...afterPlayState,
+                    log: pushLog(
+                      afterPlayState.log,
+                      updatedPlayer.name,
+                      `⚠️ No pots atacar el Vilà amb "${targetInfo.name}" mentre "${gName}" (Guàrdia) estigui enfrontat a tu!`,
+                      "system"
+                    ),
+                  };
+                } else {
+                  afterPlayState = applyGameAction(
+                    { ...afterPlayState, pendingEventTarget: pendingSpec },
+                    { type: "RESOLVE_EVENT_TARGET", attackTarget: { kind: "villain" } },
+                    catalog,
+                    allCards
+                  );
+                }
+              } else if (evEff.targetScope === "enemy") {
+                if (attackableMinions.length === 0) {
+                  // No other enemies on table -> deal damage directly to the main Villain!
+                  afterPlayState = applyGameAction(
+                    { ...afterPlayState, pendingEventTarget: pendingSpec },
+                    { type: "RESOLVE_EVENT_TARGET", attackTarget: { kind: "villain" } },
+                    catalog,
+                    allCards
+                  );
+                } else {
+                  // Multiple enemies (or minions in play) -> ask the user which legal enemy to hit!
+                  afterPlayState = {
+                    ...afterPlayState,
+                    pendingEventTarget: pendingSpec,
+                  };
+                }
+              } else if (evEff.targetScope === "minion") {
+                if (attackableMinions.length === 1) {
+                  const only = attackableMinions[0];
+                  afterPlayState = applyGameAction(
+                    { ...afterPlayState, pendingEventTarget: pendingSpec },
+                    {
+                      type: "RESOLVE_EVENT_TARGET",
+                      attackTarget: {
+                        kind: "minion",
+                        ownerPlayerId: only.ownerPlayerId,
+                        cardUid: only.minion.uid,
+                      },
+                    },
+                    catalog,
+                    allCards
+                  );
+                } else if (attackableMinions.length > 1) {
+                  afterPlayState = {
+                    ...afterPlayState,
+                    pendingEventTarget: pendingSpec,
+                  };
+                } else {
+                  afterPlayState = {
+                    ...afterPlayState,
+                    log: pushLog(
+                      afterPlayState.log,
+                      updatedPlayer.name,
+                      `ℹ️ "${targetInfo.name}" només pot fer objectiu a un sequaç i no n'hi ha cap en joc.`,
+                      "system"
+                    ),
+                  };
+                }
+              }
+            }
+          } else if (evEff.kind === "thwart") {
+            if (evEff.isThwart && isStatusEffective(updatedPlayer.status, "confused", heroKw.steady)) {
+              afterPlayState = {
+                ...afterPlayState,
+                players: afterPlayState.players.map((p) =>
+                  p.id === updatedPlayer.id
+                    ? { ...p, status: clearStatusKind(p.status, "confused") }
+                    : p
+                ),
+                log: pushLog(
+                  afterPlayState.log,
+                  updatedPlayer.name,
+                  `estava CONFÚS! Es descarta la fitxa i la intervenció de "${targetInfo.name}" queda anul·lada.`
+                ),
+              };
+            } else {
+              const sideSchemes = afterPlayState.villain.sideSchemes;
+              const patrolMinion = updatedPlayer.engagedMinions.find((m) =>
+                hasPatrolKeyword(catalog.byCode.get(m.code))
+              );
+              const crisisScheme = sideSchemes.find((ss) =>
+                hasCrisisIcon(catalog.byCode.get(ss.code))
+              );
+
+              const pendingSpec: PendingEventTargetState = {
+                id: uid("ev"),
+                playerId: updatedPlayer.id,
+                cardCode: targetInfo.code,
+                cardName: targetInfo.name,
+                kind: "thwart",
+                targetScope: evEff.targetScope,
+                amount: evEff.amount,
+                isThwart: evEff.isThwart,
+                ignoresCrisis: evEff.ignoresCrisis,
+                note: evEff.note,
+              };
+
+              if (evEff.targetScope === "scheme") {
+                if (sideSchemes.length === 0 && !(evEff.isThwart && patrolMinion)) {
+                  afterPlayState = applyGameAction(
+                    { ...afterPlayState, pendingEventTarget: pendingSpec },
+                    { type: "RESOLVE_EVENT_TARGET", thwartTarget: { kind: "mainScheme" } },
+                    catalog,
+                    allCards
+                  );
+                } else if (sideSchemes.length > 0) {
+                  afterPlayState = {
+                    ...afterPlayState,
+                    pendingEventTarget: pendingSpec,
+                  };
+                } else if (patrolMinion) {
+                  const pName = catalog.byCode.get(patrolMinion.code)?.name ?? "Sequaç";
+                  afterPlayState = {
+                    ...afterPlayState,
+                    log: pushLog(
+                      afterPlayState.log,
+                      updatedPlayer.name,
+                      `⚠️ No pots intervenir al Pla Principal mentre "${pName}" (Patrulla) estigui enfrontat a tu!`,
+                      "system"
+                    ),
+                  };
+                }
+              } else if (evEff.targetScope === "mainScheme") {
+                if ((!evEff.ignoresCrisis && crisisScheme) || (evEff.isThwart && patrolMinion)) {
+                  afterPlayState = {
+                    ...afterPlayState,
+                    log: pushLog(
+                      afterPlayState.log,
+                      updatedPlayer.name,
+                      "⚠️ El Pla Principal està bloquejat per Crisi o Patrulla!",
+                      "system"
+                    ),
+                  };
+                } else {
+                  afterPlayState = applyGameAction(
+                    { ...afterPlayState, pendingEventTarget: pendingSpec },
+                    { type: "RESOLVE_EVENT_TARGET", thwartTarget: { kind: "mainScheme" } },
+                    catalog,
+                    allCards
+                  );
+                }
+              } else if (evEff.targetScope === "sideScheme") {
+                if (sideSchemes.length === 1) {
+                  afterPlayState = applyGameAction(
+                    { ...afterPlayState, pendingEventTarget: pendingSpec },
+                    {
+                      type: "RESOLVE_EVENT_TARGET",
+                      thwartTarget: { kind: "sideScheme", cardUid: sideSchemes[0].uid },
+                    },
+                    catalog,
+                    allCards
+                  );
+                } else if (sideSchemes.length > 1) {
+                  afterPlayState = {
+                    ...afterPlayState,
+                    pendingEventTarget: pendingSpec,
+                  };
+                }
+              }
+            }
+          }
+        }
+      }
+
+      return afterPlayState;
     }
 
     case "PLAY_CARD_FROM_HAND": {
@@ -4474,6 +4778,202 @@ export function applyGameAction(
 
     case "DISMISS_PROMPT": {
       return { ...state, pendingPrompt: null, updatedAt: now };
+    }
+
+    case "CANCEL_EVENT_TARGET": {
+      return { ...state, pendingEventTarget: null, updatedAt: now };
+    }
+
+    case "RESOLVE_EVENT_TARGET": {
+      const ev = state.pendingEventTarget;
+      if (!ev || !state.villain) return state;
+      const actor = state.players.find((p) => p.id === ev.playerId);
+      if (!actor) return { ...state, pendingEventTarget: null, updatedAt: now };
+
+      const actorLabel = `${actor.name} (${ev.cardName})`;
+
+      if (ev.kind === "attack" && action.attackTarget) {
+        const target = action.attackTarget;
+        // Official Guard check for villain targets on (attack) events
+        if (target.kind === "villain" && ev.isAttack) {
+          const guardMinion = actor.engagedMinions.find((m) =>
+            hasGuardKeyword(catalog.byCode.get(m.code))
+          );
+          if (guardMinion) {
+            const gLabels = buildMinionLabels(state.players, catalog);
+            const gName =
+              gLabels.get(guardMinion.uid)?.fullName ??
+              catalog.byCode.get(guardMinion.code)?.name ??
+              "Sequaç";
+            return {
+              ...state,
+              log: pushLog(
+                state.log,
+                actor.name,
+                `⚠️ No pots atacar el Vilà mentre "${gName}" (Guàrdia) estigui enfrontat a tu!`,
+                "system"
+              ),
+              updatedAt: now,
+            };
+          }
+        }
+
+        let nextState: GameState = {
+          ...state,
+          pendingEventTarget: null,
+          updatedAt: now,
+        };
+        nextState = dealDamageToTarget(nextState, target, ev.amount, actorLabel, catalog, {
+          piercing: ev.piercing,
+          overkill: ev.overkill,
+          ranged: ev.ranged,
+          attacker: ev.isAttack ? { kind: "hero", playerId: actor.id } : undefined,
+        });
+
+        // Apply optional Stun / Confuse status to surviving enemy
+        if ((ev.stunTarget || ev.confuseTarget) && nextState.villain) {
+          const statusKinds: Array<"stunned" | "confused"> = [];
+          if (ev.stunTarget) statusKinds.push("stunned");
+          if (ev.confuseTarget) statusKinds.push("confused");
+
+          if (target.kind === "villain") {
+            const vKw = getVillainKeywords(nextState.villain, catalog);
+            let vStatus = nextState.villain.status;
+            const appliedLabels: string[] = [];
+            for (const sk of statusKinds) {
+              const res = toggleStatusSmart(vStatus, sk, {
+                isStalwart: vKw.stalwart,
+                isSteady: vKw.steady,
+              });
+              if (!res.blockedByStalwart) {
+                vStatus = res.next;
+                appliedLabels.push(res.labelDelta);
+              }
+            }
+            if (appliedLabels.length > 0) {
+              nextState = {
+                ...nextState,
+                villain: { ...nextState.villain, status: vStatus },
+                log: pushLog(
+                  nextState.log,
+                  ev.cardName,
+                  `${nextState.villain.setName} ${appliedLabels.join(" i ")}!`
+                ),
+              };
+            }
+          } else {
+            const ownerAfter = nextState.players.find((p) => p.id === target.ownerPlayerId);
+            const minionAfter = ownerAfter?.engagedMinions.find((m) => m.uid === target.cardUid);
+            if (ownerAfter && minionAfter) {
+              const mInfo = catalog.byCode.get(minionAfter.code);
+              let mStatus = minionAfter.status;
+              const appliedLabels: string[] = [];
+              for (const sk of statusKinds) {
+                const res = toggleStatusSmart(mStatus, sk, {
+                  isStalwart: hasStalwartKeyword(mInfo),
+                  isSteady: hasSteadyKeyword(mInfo),
+                });
+                if (!res.blockedByStalwart) {
+                  mStatus = res.next;
+                  appliedLabels.push(res.labelDelta);
+                }
+              }
+              if (appliedLabels.length > 0) {
+                const mLabels = buildMinionLabels(nextState.players, catalog);
+                const mName = mLabels.get(minionAfter.uid)?.fullName ?? mInfo?.name ?? "Sequaç";
+                nextState = {
+                  ...nextState,
+                  players: nextState.players.map((p) =>
+                    p.id === ownerAfter.id
+                      ? {
+                          ...p,
+                          engagedMinions: p.engagedMinions.map((m) =>
+                            m.uid === minionAfter.uid ? { ...m, status: mStatus } : m
+                          ),
+                        }
+                      : p
+                  ),
+                  log: pushLog(nextState.log, ev.cardName, `"${mName}" ${appliedLabels.join(" i ")}!`),
+                };
+              }
+            }
+          }
+        }
+
+        // Apply optional bonus draw (e.g. Photonic Blast paid with [energy])
+        if (ev.bonusDraw && ev.bonusDraw > 0) {
+          const pNow = nextState.players.find((p) => p.id === actor.id);
+          if (pNow) {
+            const drawn = drawFromPlayerDeck(pNow, ev.bonusDraw, nextState.log, nextState.villain);
+            nextState = {
+              ...nextState,
+              players: nextState.players.map((p) => (p.id === actor.id ? drawn.player : p)),
+              villain: drawn.villain,
+              log: pushLog(
+                drawn.log,
+                ev.cardName,
+                `bonificació de recurs → ${actor.name} roba ${ev.bonusDraw} carta!`
+              ),
+            };
+          }
+        }
+
+        return nextState;
+      }
+
+      if (ev.kind === "thwart" && action.thwartTarget) {
+        const target = action.thwartTarget;
+        if (target.kind === "mainScheme") {
+          const crisisScheme =
+            !ev.ignoresCrisis &&
+            state.villain.sideSchemes.find((ss) => hasCrisisIcon(catalog.byCode.get(ss.code)));
+          if (crisisScheme) {
+            const sName = catalog.byCode.get(crisisScheme.code)?.name ?? "Pla Secundari";
+            return {
+              ...state,
+              log: pushLog(
+                state.log,
+                actor.name,
+                `⚠️ Hi ha un Pla Secundari amb Crisi ("${sName}")! Primer intervé en aquest pla secundari.`,
+                "system"
+              ),
+              updatedAt: now,
+            };
+          }
+          if (ev.isThwart) {
+            const patrolMinion = actor.engagedMinions.find((m) =>
+              hasPatrolKeyword(catalog.byCode.get(m.code))
+            );
+            if (patrolMinion) {
+              const pLabels = buildMinionLabels(state.players, catalog);
+              const pName =
+                pLabels.get(patrolMinion.uid)?.fullName ??
+                catalog.byCode.get(patrolMinion.code)?.name ??
+                "Sequaç";
+              return {
+                ...state,
+                log: pushLog(
+                  state.log,
+                  actor.name,
+                  `⚠️ No pots intervenir al Pla Principal mentre "${pName}" (Patrulla) estigui enfrontat a tu!`,
+                  "system"
+                ),
+                updatedAt: now,
+              };
+            }
+          }
+        }
+
+        let nextState: GameState = {
+          ...state,
+          pendingEventTarget: null,
+          updatedAt: now,
+        };
+        nextState = removeThreatFromTarget(nextState, target, ev.amount, actorLabel, catalog);
+        return nextState;
+      }
+
+      return { ...state, pendingEventTarget: null, updatedAt: now };
     }
 
     case "TRIGGER_PROMPT_OPTION": {

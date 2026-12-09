@@ -107,3 +107,8 @@ Tots els punts de l'auditoria sobre les 1.807 cartes úniques de jugador + la mi
   - **Doble recurs per TRET corregit:** *El poder de la mente* (`[[Psiónico]]` ×2) i *El poder del vuelo* (`[[Aéreo]]` ×2).
   - **Recursos variables:** *Todos juntos / Band Together* (aliats, màx. 3), *Secuencia de entrenamiento / Montage* (`+⏩`, màx. 3), *Confianza / Autocontrol / Instinto de Supervivencia* (`'Pool` ×2/×3 segons dany) i *The Defenders* (màx. 4).
   - **Restriccions i efectes en gastar:** *Fuerza ilimitada* bloquejada en Alter-Ego, i prompts automàtics d'efecte en gastar *Audacia*, *Determinación*, *Preservación*, *Innovación*, *Genialidad*, *Energía agresiva/defensiva*, etc.
+- [x] **E14. Resolució automàtica d'Esdeveniments d'Atac i Intervenció + Identificació única de Sequaços (`#1`, `#2`, `#3`):**
+  - En jugar un esdeveniment d'atac (ex. **Balanceo con patada**, *Rayo fotónico*, *Gancho*, *Asalto implacable*, *Golpe heroico*...) o d'intervenció (ex. **¡Por la justicia!**, *Despejar la zona*, *Escabullirse*...):
+    - Si **no hi ha cap altre enemic** en joc (o cap pla secundari), aplica el dany directament al **Vilà** (o l'amenaça al **Pla Principal**), respectant *Atordit*, *Confús*, *Dur*, *Brutalitat*, *Penetrant*, *Represàlia* i bonus per recurs pagat.
+    - Si **hi ha més enemics** legalment atacables, obre el selector d'objectius respectant **Guàrdia**, **Crisi**, **Patrulla** i **Àrees separades**.
+  - Tots els sequaços duplicats en joc (siguin del mateix jugador o de jugadors diferents) reben automàticament una etiqueta única **`#1`**, **`#2`**, **`#3`** visible sobre la carta al tauler, als botons del selector d'objectius (amb ressaltat en passar el cursor per sobre), al selector de millores vinculades i al registre de xat.

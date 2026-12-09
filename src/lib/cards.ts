@@ -1022,6 +1022,175 @@ export function shouldDiscardOnFlipToAlterEgo(card?: CardData): boolean {
   );
 }
 
+export interface EventAutoEffect {
+  kind: "attack" | "thwart";
+  targetScope: "enemy" | "minion" | "villain" | "scheme" | "mainScheme" | "sideScheme";
+  amount: number;
+  isAttack: boolean;
+  isThwart: boolean;
+  overkill?: boolean;
+  piercing?: boolean;
+  ranged?: boolean;
+  ignoresCrisis?: boolean;
+  stunTarget?: boolean;
+  confuseTarget?: boolean;
+  bonusDraw?: number;
+  note?: string;
+}
+
+/**
+ * Detects targeted Attack (damage) and Thwart (threat removal) Event cards
+ * (e.g. Swinging Web Kick 8 dmg, Uppercut 5 dmg, Photonic Blast 5 dmg, Haymaker 3 dmg,
+ * Relentless Assault 5 dmg to minion, For Justice! 3/4 threat, Clear the Area 2 threat...)
+ */
+export function getEventAutoEffect(
+  card?: CardData,
+  paidResources?: { energy: number; physical: number; mental: number; wild: number }
+): EventAutoEffect | null {
+  if (!card || card.type_code !== "event") return null;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  if (!en) return null;
+
+  // Skip pure interrupts / defense events / divided damage
+  if (/\bInterrupt\b/i.test(en) && !/\bAction\b/i.test(en)) return null;
+  if (/divided among/i.test(en)) return null;
+
+  const hasRes = (r: "energy" | "physical" | "mental") =>
+    Boolean(paidResources && (paidResources[r] > 0 || paidResources.wild > 0));
+
+  const isAttack = /\(attack\)/i.test(en);
+  const isThwart = /\(thwart\)/i.test(en);
+
+  // 1. Targeted Damage Event (Attack)
+  const dmgMatch = en.match(/deal (\d+) damage to (an enemy|a minion|the villain)\b/i);
+  if (dmgMatch) {
+    let amount = parseInt(dmgMatch[1], 10);
+    const rawTarget = dmgMatch[2].toLowerCase();
+    const targetScope: EventAutoEffect["targetScope"] =
+      rawTarget === "a minion"
+        ? "minion"
+        : rawTarget === "the villain"
+        ? "villain"
+        : "enemy";
+
+    let overkill = false;
+    let piercing = false;
+    let ranged = false;
+    let stunTarget = false;
+    let confuseTarget = false;
+    let bonusDraw = 0;
+    const notes: string[] = [];
+
+    // Conditional resource upgrades (e.g. paid using [physical] / [energy] / [mental])
+    const paidDmgUpgrade = en.match(
+      /\((\d+) damage instead if you paid for this card using (?:a |an )?\[(energy|physical|mental)\]/i
+    );
+    if (paidDmgUpgrade) {
+      const req = paidDmgUpgrade[2].toLowerCase() as "energy" | "physical" | "mental";
+      if (hasRes(req)) {
+        amount = parseInt(paidDmgUpgrade[1], 10);
+        notes.push(`bonificat per recurs [${req}]`);
+      }
+    }
+
+    if (/gains overkill/i.test(en)) {
+      const condOverkill = en.match(/if you paid.*\[(physical|energy|mental)\].*gains overkill/i);
+      if (!condOverkill) {
+        overkill = true;
+      } else {
+        const req = condOverkill[1].toLowerCase() as "energy" | "physical" | "mental";
+        if (hasRes(req)) {
+          overkill = true;
+          notes.push("Brutalitat activada");
+        }
+      }
+    }
+    if (/gains piercing/i.test(en)) {
+      const condPierce = en.match(/if you paid.*\[(physical|energy|mental)\].*gains piercing/i);
+      if (!condPierce || hasRes(condPierce[1].toLowerCase() as "energy" | "physical" | "mental")) {
+        piercing = true;
+      }
+    }
+    if (/gains ranged/i.test(en)) {
+      ranged = true;
+    }
+
+    const condDraw = en.match(/if you paid.*\[(physical|energy|mental)\].*draw 1 card/i);
+    if (condDraw && hasRes(condDraw[1].toLowerCase() as "energy" | "physical" | "mental")) {
+      bonusDraw = 1;
+      notes.push("+1 carta per recurs");
+    }
+
+    const condStun = en.match(/if you paid.*\[(physical|energy|mental)\].*stun that enemy/i);
+    if (condStun) {
+      if (hasRes(condStun[1].toLowerCase() as "energy" | "physical" | "mental")) {
+        stunTarget = true;
+        notes.push("Atordeix l'objectiu");
+      }
+    } else if (/and stun (?:that|it|the) enemy/i.test(en)) {
+      stunTarget = true;
+    }
+
+    if (/and confuse (?:that|it|the) enemy/i.test(en)) {
+      confuseTarget = true;
+    }
+
+    return {
+      kind: "attack",
+      targetScope,
+      amount,
+      isAttack,
+      isThwart: false,
+      overkill,
+      piercing,
+      ranged,
+      stunTarget,
+      confuseTarget,
+      bonusDraw: bonusDraw || undefined,
+      note: notes.length > 0 ? notes.join(" · ") : undefined,
+    };
+  }
+
+  // 2. Targeted Threat Removal Event (Thwart)
+  const thwMatch = en.match(/remove (\d+) threat from (a scheme|the main scheme|a side scheme)\b/i);
+  if (thwMatch) {
+    let amount = parseInt(thwMatch[1], 10);
+    const rawTarget = thwMatch[2].toLowerCase();
+    const targetScope: EventAutoEffect["targetScope"] =
+      rawTarget === "the main scheme"
+        ? "mainScheme"
+        : rawTarget === "a side scheme"
+        ? "sideScheme"
+        : "scheme";
+
+    const notes: string[] = [];
+    const paidThwUpgrade = en.match(
+      /\((\d+) threat instead if you paid for this card using (?:a |an )?\[(energy|physical|mental)\]/i
+    );
+    if (paidThwUpgrade) {
+      const req = paidThwUpgrade[2].toLowerCase() as "energy" | "physical" | "mental";
+      if (hasRes(req)) {
+        amount = parseInt(paidThwUpgrade[1], 10);
+        notes.push(`+1 amenaça per recurs [${req}]`);
+      }
+    }
+
+    const ignoresCrisis = /ignoring (?:any )?crisis/i.test(en);
+
+    return {
+      kind: "thwart",
+      targetScope,
+      amount,
+      isAttack: false,
+      isThwart,
+      ignoresCrisis,
+      note: notes.length > 0 ? notes.join(" · ") : undefined,
+    };
+  }
+
+  return null;
+}
+
 export function hasPerilKeyword(card?: CardData): boolean {
   const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
   return /\bPeril\.|\bPeligro\./i.test(txt);

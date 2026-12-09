@@ -46,6 +46,7 @@ import type {
   StatusTokens,
 } from "@/types/marvel";
 import {
+  buildMinionLabels,
   buildResourceEvalContext,
   countGlobalAmplifyIcons,
   countGlobalHazardIcons,
@@ -171,6 +172,7 @@ export function GameTable({
       }
     | null
   >(null);
+  const [hoveredTargetKey, setHoveredTargetKey] = useState<string | null>(null);
   const [practiceProgress, setPracticeProgress] = useState<PracticeProgress>({
     flippedToHero: false,
     playedOrSpentCard: false,
@@ -274,27 +276,60 @@ export function GameTable({
       : 0;
 
   // Target selection helpers (Attack: Villain + all engaged Minions; Thwart: Main Scheme + Side Schemes)
+  const minionLabels = buildMinionLabels(players, catalog);
+  const activeEventTarget = state.pendingEventTarget ?? null;
+  const activeTargetPlayerId = activeEventTarget?.playerId ?? pendingTarget?.playerId;
+  const pendingAttackerPlayer = activeTargetPlayerId
+    ? players.find((p) => p.id === activeTargetPlayerId)
+    : undefined;
   const allMinionsInPlay = players.flatMap((p) =>
     p.engagedMinions.map((m) => ({
       ownerPlayerId: p.id,
       ownerName: p.name,
+      ownerArea: p.areaLabel ?? "Àrea A",
       minion: m,
       info: catalog.byCode.get(m.code),
+      labelInfo: minionLabels.get(m.uid),
     }))
+  );
+  const attackableMinionsInPick = allMinionsInPlay.filter(
+    (entry) =>
+      !state.epicAreasEnabled ||
+      !pendingAttackerPlayer ||
+      entry.ownerArea === (pendingAttackerPlayer.areaLabel ?? "Àrea A")
   );
   const crisisSchemeInPlay = villain.sideSchemes.find((ss) =>
     hasCrisisIcon(catalog.byCode.get(ss.code))
   );
-  const pendingAttackerPlayer = pendingTarget
-    ? players.find((p) => p.id === pendingTarget.playerId)
-    : undefined;
   const pendingAttackerGuardMinion = pendingAttackerPlayer?.engagedMinions.find((m) =>
     hasGuardKeyword(catalog.byCode.get(m.code))
   );
   const pendingAttackerPatrolMinion = pendingAttackerPlayer?.engagedMinions.find((m) =>
     hasPatrolKeyword(catalog.byCode.get(m.code))
   );
-  const mainSchemeBlockedByRule = Boolean(crisisSchemeInPlay || pendingAttackerPatrolMinion);
+  const ignoreCrisisForPick = Boolean(activeEventTarget?.ignoresCrisis);
+  const mainSchemeBlockedByRule = Boolean(
+    (!ignoreCrisisForPick && crisisSchemeInPlay) ||
+      (activeEventTarget ? activeEventTarget.isThwart && pendingAttackerPatrolMinion : pendingAttackerPatrolMinion)
+  );
+  const villainBlockedByGuardInPick = Boolean(
+    activeEventTarget
+      ? activeEventTarget.isAttack && pendingAttackerGuardMinion
+      : pendingAttackerGuardMinion
+  );
+  const canPickVillainInAttack =
+    activeEventTarget
+      ? activeEventTarget.kind === "attack" &&
+        activeEventTarget.targetScope !== "minion" &&
+        !villainBlockedByGuardInPick
+      : pendingTarget?.kind === "attack" && !villainBlockedByGuardInPick;
+  const canPickMainSchemeInThwart =
+    activeEventTarget
+      ? activeEventTarget.kind === "thwart" &&
+        activeEventTarget.targetScope !== "sideScheme" &&
+        !mainSchemeBlockedByRule
+      : pendingTarget?.kind === "thwart" && !mainSchemeBlockedByRule;
+
   const villainKw = getVillainKeywords(villain, catalog);
   const globalHazards = countGlobalHazardIcons(state, catalog);
   const globalAmplifies = countGlobalAmplifyIcons(state, catalog);
@@ -314,10 +349,20 @@ export function GameTable({
   const mainSchemeAttachedUpgrades = allAttachedPlayerUpgrades.filter(
     (u) => u.card.attachedToKind === "mainScheme"
   );
-  const isPickingAttackTarget = pendingTarget?.kind === "attack";
-  const isPickingThwartTarget = pendingTarget?.kind === "thwart";
+  const isPickingAttackTarget =
+    activeEventTarget?.kind === "attack" || (!activeEventTarget && pendingTarget?.kind === "attack");
+  const isPickingThwartTarget =
+    activeEventTarget?.kind === "thwart" || (!activeEventTarget && pendingTarget?.kind === "thwart");
 
   const confirmAttackTarget = (attackTarget: AttackTarget) => {
+    setHoveredTargetKey(null);
+    if (activeEventTarget && activeEventTarget.kind === "attack") {
+      onDispatch({
+        type: "RESOLVE_EVENT_TARGET",
+        attackTarget,
+      });
+      return;
+    }
     if (!pendingTarget || pendingTarget.kind !== "attack") return;
     if (pendingTarget.source === "hero") {
       onDispatch({
@@ -339,6 +384,14 @@ export function GameTable({
   };
 
   const confirmThwartTarget = (thwartTarget: ThwartTarget) => {
+    setHoveredTargetKey(null);
+    if (activeEventTarget && activeEventTarget.kind === "thwart") {
+      onDispatch({
+        type: "RESOLVE_EVENT_TARGET",
+        thwartTarget,
+      });
+      return;
+    }
     if (!pendingTarget || pendingTarget.kind !== "thwart") return;
     if (pendingTarget.source === "hero") {
       onDispatch({
@@ -702,100 +755,149 @@ export function GameTable({
             />
           )}
 
-          {/* TARGET SELECTION BANNER */}
-          {pendingTarget && (
+          {/* TARGET SELECTION BANNER (Basic Attack/Thwart + Targeted Events like Swinging Web Kick!) */}
+          {(activeEventTarget || pendingTarget) && (
             <div
               className={`sticky top-0 z-20 rounded-2xl border-2 p-3.5 shadow-2xl backdrop-blur-md space-y-2.5 ${
                 isPickingAttackTarget
-                  ? "bg-red-950/92 border-red-400/80"
-                  : "bg-amber-950/92 border-amber-400/80"
+                  ? "bg-red-950/95 border-red-400/90"
+                  : "bg-amber-950/95 border-amber-400/90"
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Crosshair
                     className={`w-5 h-5 ${
                       isPickingAttackTarget ? "text-red-300" : "text-amber-300"
                     }`}
                   />
                   <span className="text-sm font-black text-white">
-                    {isPickingAttackTarget
-                      ? `${pendingTarget.label} ataca (ATC ${pendingTarget.power}) — Tria l'objectiu:`
-                      : `${pendingTarget.label} intervé (INT ${pendingTarget.power}) — Tria el pla:`}
+                    {activeEventTarget
+                      ? activeEventTarget.kind === "attack"
+                        ? `⚡ ${activeEventTarget.cardName} (${activeEventTarget.amount} dany) — Tria l'enemic objectiu:`
+                        : `⚡ ${activeEventTarget.cardName} (-${activeEventTarget.amount} amenaça) — Tria el pla:`
+                      : isPickingAttackTarget
+                      ? `${pendingTarget!.label} ataca (ATC ${pendingTarget!.power}) — Tria l'objectiu:`
+                      : `${pendingTarget!.label} intervé (INT ${pendingTarget!.power}) — Tria el pla:`}
                   </span>
+                  {activeEventTarget?.overkill && (
+                    <span className="px-1.5 py-0.5 rounded bg-orange-500/30 border border-orange-300 text-[10px] font-black text-orange-100">
+                      💥 Brutalitat
+                    </span>
+                  )}
+                  {activeEventTarget?.piercing && (
+                    <span className="px-1.5 py-0.5 rounded bg-cyan-500/30 border border-cyan-300 text-[10px] font-black text-cyan-100">
+                      🗡️ Penetrant
+                    </span>
+                  )}
+                  {activeEventTarget?.ranged && (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/30 border border-emerald-300 text-[10px] font-black text-emerald-100">
+                      🎯 A distància
+                    </span>
+                  )}
+                  {activeEventTarget?.note && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-400/25 border border-amber-300 text-[10px] font-black text-amber-100">
+                      ✨ {activeEventTarget.note}
+                    </span>
+                  )}
                 </div>
                 <button
-                  onClick={() => setPendingTarget(null)}
+                  onClick={() => {
+                    setHoveredTargetKey(null);
+                    if (activeEventTarget) {
+                      onDispatch({ type: "CANCEL_EVENT_TARGET" });
+                    } else {
+                      setPendingTarget(null);
+                    }
+                  }}
                   className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-800 text-xs font-bold text-slate-200 cursor-pointer"
                 >
-                  <X className="w-3.5 h-3.5" /> Cancel·lar
+                  <X className="w-3.5 h-3.5" /> {activeEventTarget ? "Ometre" : "Cancel·lar"}
                 </button>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
                 {isPickingAttackTarget ? (
                   <>
-                    <button
-                      disabled={Boolean(pendingAttackerGuardMinion)}
-                      onClick={() => confirmAttackTarget({ kind: "villain" })}
-                      className="px-3 py-1.5 rounded-xl bg-red-600/85 hover:bg-red-500 disabled:opacity-40 disabled:cursor-not-allowed border border-red-300/60 text-xs font-black text-white cursor-pointer"
-                      title={
-                        pendingAttackerGuardMinion
-                          ? "Bloquejat per un sequaç amb Guàrdia enfrontat a tu"
-                          : "Atacar el Vilà"
-                      }
-                    >
-                      🔥 {villainCard?.name ?? villain.setName} ({villain.hp}/{villain.maxHp} PV)
-                      {villain.status.tough ? " · DUR" : ""}
-                      {pendingAttackerGuardMinion ? " · 🛡️ Bloquejat per Guàrdia" : ""}
-                    </button>
+                    {(!activeEventTarget || activeEventTarget.targetScope !== "minion") && (
+                      <button
+                        disabled={villainBlockedByGuardInPick}
+                        onMouseEnter={() => setHoveredTargetKey("villain")}
+                        onMouseLeave={() => setHoveredTargetKey(null)}
+                        onClick={() => confirmAttackTarget({ kind: "villain" })}
+                        className="px-3 py-1.5 rounded-xl bg-red-600/85 hover:bg-red-500 disabled:opacity-40 disabled:cursor-not-allowed border border-red-300/60 text-xs font-black text-white cursor-pointer"
+                        title={
+                          villainBlockedByGuardInPick
+                            ? "Bloquejat per un sequaç amb Guàrdia enfrontat a tu"
+                            : "Atacar el Vilà"
+                        }
+                      >
+                        🔥 {villainCard?.name ?? villain.setName} ({villain.hp}/{villain.maxHp} PV)
+                        {villain.status.tough ? " · DUR" : ""}
+                        {villainBlockedByGuardInPick ? " · 🛡️ Bloquejat per Guàrdia" : ""}
+                      </button>
+                    )}
 
-                    {allMinionsInPlay.map(({ ownerPlayerId, ownerName, minion, info }) => {
-                      const maxHp = info?.health ?? 3;
-                      const remHp = Math.max(0, maxHp - minion.damage);
-                      const isGuard = hasGuardKeyword(info);
-                      return (
-                        <button
-                          key={minion.uid}
-                          onClick={() =>
-                            confirmAttackTarget({
-                              kind: "minion",
-                              ownerPlayerId,
-                              cardUid: minion.uid,
-                            })
-                          }
-                          className="px-3 py-1.5 rounded-xl bg-orange-600/85 hover:bg-orange-500 border border-orange-300/60 text-xs font-black text-white cursor-pointer"
-                        >
-                          ⚔️ {info?.name ?? minion.code} ({remHp}/{maxHp} PV)
-                          {isGuard ? " · 🛡️ Guàrdia" : ""}
-                          {minion.status.tough ? " · DUR" : ""}
-                          {players.length > 1 ? ` (${ownerName})` : ""}
-                        </button>
-                      );
-                    })}
+                    {attackableMinionsInPick.map(
+                      ({ ownerPlayerId, ownerName, minion, info, labelInfo }) => {
+                        const maxHp = info?.health ?? 3;
+                        const remHp = Math.max(0, maxHp - minion.damage);
+                        const isGuard = hasGuardKeyword(info);
+                        const displayName = labelInfo?.fullName ?? info?.name ?? minion.code;
+                        return (
+                          <button
+                            key={minion.uid}
+                            onMouseEnter={() => setHoveredTargetKey(minion.uid)}
+                            onMouseLeave={() => setHoveredTargetKey(null)}
+                            onClick={() =>
+                              confirmAttackTarget({
+                                kind: "minion",
+                                ownerPlayerId,
+                                cardUid: minion.uid,
+                              })
+                            }
+                            className="px-3 py-1.5 rounded-xl bg-orange-600/90 hover:bg-orange-500 border border-orange-300/70 text-xs font-black text-white cursor-pointer flex items-center gap-1.5"
+                          >
+                            <span>⚔️ {displayName}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-black/35 text-[10px] text-amber-200">
+                              {remHp}/{maxHp} PV
+                            </span>
+                            {isGuard && <span>· 🛡️ Guàrdia</span>}
+                            {minion.status.tough && <span>· DUR</span>}
+                            {players.length > 1 && (
+                              <span className="text-[10px] text-orange-100/90">({ownerName})</span>
+                            )}
+                          </button>
+                        );
+                      }
+                    )}
                   </>
                 ) : (
                   <>
-                    <button
-                      disabled={mainSchemeBlockedByRule}
-                      onClick={() => confirmThwartTarget({ kind: "mainScheme" })}
-                      className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 text-xs font-black cursor-pointer"
-                      title={
-                        crisisSchemeInPlay
-                          ? "Bloquejat per un Pla Secundari amb Crisi"
+                    {(!activeEventTarget || activeEventTarget.targetScope !== "sideScheme") && (
+                      <button
+                        disabled={mainSchemeBlockedByRule}
+                        onMouseEnter={() => setHoveredTargetKey("mainScheme")}
+                        onMouseLeave={() => setHoveredTargetKey(null)}
+                        onClick={() => confirmThwartTarget({ kind: "mainScheme" })}
+                        className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 text-xs font-black cursor-pointer"
+                        title={
+                          !ignoreCrisisForPick && crisisSchemeInPlay
+                            ? "Bloquejat per un Pla Secundari amb Crisi"
+                            : pendingAttackerPatrolMinion
+                            ? "Bloquejat per un sequaç amb Patrulla enfrontat a tu"
+                            : "Intervenir al Pla Principal"
+                        }
+                      >
+                        📋 Pla Principal: {mainSchemeCard?.name ?? "Principal"} (⚡{" "}
+                        {villain.mainSchemeThreat}/{villain.mainSchemeThreshold})
+                        {!ignoreCrisisForPick && crisisSchemeInPlay
+                          ? " · ⚠️ Bloquejat per Crisi"
                           : pendingAttackerPatrolMinion
-                          ? "Bloquejat per un sequaç amb Patrulla enfrontat a tu"
-                          : "Intervenir al Pla Principal"
-                      }
-                    >
-                      📋 Pla Principal: {mainSchemeCard?.name ?? "Principal"} (⚡{" "}
-                      {villain.mainSchemeThreat}/{villain.mainSchemeThreshold})
-                      {crisisSchemeInPlay
-                        ? " · ⚠️ Bloquejat per Crisi"
-                        : pendingAttackerPatrolMinion
-                        ? " · 🚓 Bloquejat per Patrulla"
-                        : ""}
-                    </button>
+                          ? " · 🚓 Bloquejat per Patrulla"
+                          : ""}
+                      </button>
+                    )}
 
                     {villain.sideSchemes.map((ss) => {
                       const info = catalog.byCode.get(ss.code);
@@ -803,6 +905,8 @@ export function GameTable({
                       return (
                         <button
                           key={ss.uid}
+                          onMouseEnter={() => setHoveredTargetKey(ss.uid)}
+                          onMouseLeave={() => setHoveredTargetKey(null)}
                           onClick={() =>
                             confirmThwartTarget({ kind: "sideScheme", cardUid: ss.uid })
                           }
@@ -816,8 +920,8 @@ export function GameTable({
                   </>
                 )}
               </div>
-              <p className="text-[11px] text-slate-300">
-                Pots fer clic en un botó de dalt o directament sobre la carta il·luminada al tauler.
+              <p className="text-[11px] text-slate-200">
+                Passa el cursor per sobre d&apos;un botó per ressaltar la carta exacta al tauler, o fes clic directament sobre la carta il·luminada.
               </p>
             </div>
           )}
@@ -839,13 +943,15 @@ export function GameTable({
                     size="md"
                     status={villain.status}
                     className={
-                      isPickingAttackTarget && !pendingAttackerGuardMinion
+                      hoveredTargetKey === "villain"
+                        ? "ring-4 ring-[#ffde00] shadow-[#ffde00]/60 scale-[1.07]"
+                        : canPickVillainInAttack
                         ? "ring-4 ring-red-500 shadow-red-500/50 scale-[1.03]"
                         : ""
                     }
                     onMouseEnter={() => villainCard && setHoverCard(villainCard)}
                     onClick={() => {
-                      if (isPickingAttackTarget && !pendingAttackerGuardMinion) {
+                      if (canPickVillainInAttack) {
                         confirmAttackTarget({ kind: "villain" });
                       } else if (villainCard) {
                         setModalCard(villainCard);
@@ -1026,13 +1132,15 @@ export function GameTable({
                     landscape
                     showBackSide={villain.mainSchemeFlipped}
                     className={
-                      isPickingThwartTarget && !mainSchemeBlockedByRule
+                      hoveredTargetKey === "mainScheme"
+                        ? "ring-4 ring-[#ffde00] shadow-[#ffde00]/60 scale-[1.07]"
+                        : canPickMainSchemeInThwart
                         ? "ring-4 ring-amber-400 shadow-amber-400/50 scale-[1.03]"
                         : ""
                     }
                     onMouseEnter={() => mainSchemeCard && setHoverCard(mainSchemeCard)}
                     onClick={() => {
-                      if (isPickingThwartTarget && !mainSchemeBlockedByRule) {
+                      if (canPickMainSchemeInThwart) {
                         confirmThwartTarget({ kind: "mainScheme" });
                       } else if (mainSchemeCard) {
                         setModalCard(mainSchemeCard);
@@ -1420,7 +1528,9 @@ export function GameTable({
                               landscape
                               threat={ss.threat}
                               className={
-                                isPickingThwartTarget
+                                hoveredTargetKey === ss.uid
+                                  ? "ring-4 ring-[#ffde00] shadow-[#ffde00]/60 scale-[1.08]"
+                                  : isPickingThwartTarget
                                   ? "ring-4 ring-amber-400 shadow-amber-400/50 scale-[1.04]"
                                   : isPlayerScheme
                                   ? "ring-2 ring-cyan-400/70"
@@ -2269,43 +2379,60 @@ export function GameTable({
                           {/* Engaged Minions */}
                           {player.engagedMinions.map((m) => {
                             const info = catalog.byCode.get(m.code);
+                            const mLabel = minionLabels.get(m.uid);
                             const maxHp = info?.health ?? 3;
                             const remHp = Math.max(0, maxHp - m.damage);
                             const isGuard = hasGuardKeyword(info);
                             const isPatrol = hasPatrolKeyword(info);
                             const mRet = getRetaliateValue(info);
                             const isVillainous = hasVillainousKeyword(info);
+                            const canClickThisMinion =
+                              isPickingAttackTarget &&
+                              attackableMinionsInPick.some((e) => e.minion.uid === m.uid);
+                            const isHighlightedHover = hoveredTargetKey === m.uid;
                             return (
                               <div key={m.uid} className="flex flex-col items-center gap-1">
-                                <CardVisual
-                                  card={info}
-                                  size="xs"
-                                  exhausted={m.exhausted}
-                                  damage={m.damage}
-                                  status={m.status}
-                                  className={
-                                    isPickingAttackTarget
-                                      ? "ring-4 ring-red-500 shadow-red-500/50 scale-[1.05]"
-                                      : ""
-                                  }
-                                  onMouseEnter={() => info && setHoverCard(info)}
-                                  onClick={() => {
-                                    if (isPickingAttackTarget) {
-                                      confirmAttackTarget({
-                                        kind: "minion",
-                                        ownerPlayerId: player.id,
-                                        cardUid: m.uid,
-                                      });
-                                    } else {
-                                      onDispatch({
-                                        type: "TOGGLE_EXHAUST_CARD",
-                                        zone: "engagedMinions",
-                                        playerId: player.id,
-                                        cardUid: m.uid,
-                                      });
+                                <div className="relative">
+                                  <CardVisual
+                                    card={info}
+                                    size="xs"
+                                    exhausted={m.exhausted}
+                                    damage={m.damage}
+                                    status={m.status}
+                                    className={
+                                      isHighlightedHover
+                                        ? "ring-4 ring-[#ffde00] shadow-[#ffde00]/70 scale-[1.10]"
+                                        : canClickThisMinion
+                                        ? "ring-4 ring-red-500 shadow-red-500/50 scale-[1.05]"
+                                        : ""
                                     }
-                                  }}
-                                />
+                                    onMouseEnter={() => info && setHoverCard(info)}
+                                    onClick={() => {
+                                      if (canClickThisMinion) {
+                                        confirmAttackTarget({
+                                          kind: "minion",
+                                          ownerPlayerId: player.id,
+                                          cardUid: m.uid,
+                                        });
+                                      } else {
+                                        onDispatch({
+                                          type: "TOGGLE_EXHAUST_CARD",
+                                          zone: "engagedMinions",
+                                          playerId: player.id,
+                                          cardUid: m.uid,
+                                        });
+                                      }
+                                    }}
+                                  />
+                                  {mLabel?.tag && (
+                                    <span
+                                      className="absolute -top-2 -left-2 z-10 px-1.5 py-0.5 rounded-md bg-[#ffde00] border-2 border-black text-black text-[11px] font-black shadow-[2px_2px_0_#000] pointer-events-none"
+                                      title={`Identificador únic: ${mLabel.fullName}`}
+                                    >
+                                      {mLabel.tag}
+                                    </span>
+                                  )}
+                                </div>
                                 {(isGuard || isPatrol || mRet > 0 || isVillainous) && (
                                   <div className="flex flex-wrap justify-center gap-0.5 max-w-[90px]">
                                     {isGuard && (
@@ -2641,7 +2768,7 @@ export function GameTable({
                                         )}
                                         {(attachTargetKind === "minion" ||
                                           attachTargetKind === "enemy") &&
-                                          allMinionsInPlay.map(({ minion, info: mInfo }) => (
+                                          allMinionsInPlay.map(({ minion, info: mInfo, labelInfo }) => (
                                             <button
                                               key={minion.uid}
                                               onClick={() =>
@@ -2654,9 +2781,9 @@ export function GameTable({
                                                 })
                                               }
                                               className="px-1.5 py-0.5 rounded bg-orange-600/40 hover:bg-orange-500/65 border border-orange-300/60 text-[8px] font-black text-orange-100 cursor-pointer truncate max-w-[115px]"
-                                              title={`Vincular a ${mInfo?.name ?? minion.code}`}
+                                              title={`Vincular a ${labelInfo?.fullName ?? mInfo?.name ?? minion.code}`}
                                             >
-                                              📎 {mInfo?.name ?? "Sequaç"}
+                                              📎 {labelInfo?.fullName ?? mInfo?.name ?? "Sequaç"}
                                             </button>
                                           ))}
                                         {attachTargetKind === "sideScheme" &&
