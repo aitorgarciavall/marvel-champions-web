@@ -6372,28 +6372,32 @@ export function applyGameAction(
       let log = state.log;
       const hazardExtra = countGlobalHazardIcons(state, catalog);
       const numPlayers = Math.max(1, state.players.length);
+      const firstIdx = state.firstPlayerIndex % numPlayers;
+      const firstPlayerName = state.players[firstIdx]?.name ?? "Jugador 1";
 
-      // Deal 1 base card to each player + 1 extra card per Hazard icon starting from First Player!
-      const extraCounts = new Array<number>(numPlayers).fill(0);
+      // Official Marvel Champions rule: deal 1 card to each player in player order
+      // starting with the First Player, THEN deal 1 extra card per Hazard icon starting with the First Player!
+      const dealtByIndex: CardInstance[][] = Array.from({ length: numPlayers }, () => []);
+
+      for (let i = 0; i < numPlayers; i++) {
+        const idx = (firstIdx + i) % numPlayers;
+        const res = drawTopEncounterCard(villain, log);
+        villain = res.villain;
+        log = res.log;
+        if (res.card) dealtByIndex[idx].push({ ...res.card, faceDown: true });
+      }
       for (let h = 0; h < hazardExtra; h++) {
-        const idx = (state.firstPlayerIndex + h) % numPlayers;
-        extraCounts[idx] += 1;
+        const idx = (firstIdx + h) % numPlayers;
+        const res = drawTopEncounterCard(villain, log);
+        villain = res.villain;
+        log = res.log;
+        if (res.card) dealtByIndex[idx].push({ ...res.card, faceDown: true });
       }
 
-      const players = state.players.map((p, idx) => {
-        const totalForPlayer = 1 + extraCounts[idx];
-        const dealt: CardInstance[] = [];
-        for (let i = 0; i < totalForPlayer; i++) {
-          const res = drawTopEncounterCard(villain, log);
-          villain = res.villain;
-          log = res.log;
-          if (res.card) dealt.push({ ...res.card, faceDown: true });
-        }
-        return {
-          ...p,
-          dealtEncounter: [...p.dealtEncounter, ...dealt],
-        };
-      });
+      const players = state.players.map((p, idx) => ({
+        ...p,
+        dealtEncounter: [...p.dealtEncounter, ...dealtByIndex[idx]],
+      }));
 
       return {
         ...state,
@@ -6402,7 +6406,7 @@ export function applyGameAction(
         log: pushLog(
           log,
           "Fase del Vilà",
-          `Pas 3: repartida 1 carta d'encontre a cada jugador${
+          `Pas 3: repartida 1 carta d'encontre a cada jugador començant pel 1r Jugador (${firstPlayerName})${
             hazardExtra > 0 ? ` + ${hazardExtra} extra per icona de Risc (☢️)!` : "."
           }`,
           "phase"
@@ -6533,8 +6537,15 @@ export function applyGameAction(
       let nextLog = state.log;
       let nextVillain = state.villain;
       const trimNeeded: string[] = [];
+      const numPlayers = Math.max(1, state.players.length);
+      const firstIdx = state.firstPlayerIndex % numPlayers;
 
-      const players = state.players.map((p) => {
+      // Official rule: ready & refill hands in player order starting from First Player!
+      const updatedPlayers = [...state.players];
+      for (let i = 0; i < numPlayers; i++) {
+        const idx = (firstIdx + i) % numPlayers;
+        const p = updatedPlayers[idx];
+        if (!p) continue;
         const readied: PlayerState = {
           ...p,
           identityExhausted: false,
@@ -6546,17 +6557,20 @@ export function applyGameAction(
         const targetSize = getHeroHandSize(readied, catalog);
         if (readied.hand.length > targetSize) {
           trimNeeded.push(readied.id);
-          return readied;
+          updatedPlayers[idx] = readied;
+          continue;
         }
         const needed = Math.max(0, targetSize - readied.hand.length);
         if (needed > 0) {
           const res = drawFromPlayerDeck(readied, needed, nextLog, nextVillain);
           nextVillain = res.villain;
           nextLog = res.log;
-          return res.player;
+          updatedPlayers[idx] = res.player;
+        } else {
+          updatedPlayers[idx] = readied;
         }
-        return readied;
-      });
+      }
+      const players = updatedPlayers;
       return {
         ...state,
         phase: "villain",

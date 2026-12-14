@@ -8,12 +8,16 @@ import type { GameAction } from "@/lib/gameEngine";
 interface PhaseReferenceBarProps {
   state: GameState;
   controlledPlayerId: string;
+  canAdvancePhases: boolean;
+  firstPlayerName: string;
   onDispatch: (action: GameAction) => void;
 }
 
 export function PhaseReferenceBar({
   state,
   controlledPlayerId,
+  canAdvancePhases,
+  firstPlayerName,
   onDispatch,
 }: PhaseReferenceBarProps) {
   const [hidden, setHidden] = useState(false);
@@ -139,9 +143,14 @@ export function PhaseReferenceBar({
                 {idx > 0 && <ChevronRight className="w-3 h-3 text-slate-600 shrink-0" />}
                 {st.onClick ? (
                   <button
+                    disabled={!canAdvancePhases}
                     onClick={st.onClick}
-                    title={st.tip}
-                    className="text-[11px] font-semibold text-sky-200 hover:text-white bg-sky-500/15 hover:bg-sky-500/30 border border-sky-400/30 rounded-md px-2 py-0.5 cursor-pointer transition"
+                    title={
+                      canAdvancePhases
+                        ? st.tip
+                        : `Només el Primer Jugador (${firstPlayerName}) pot avançar les fases.`
+                    }
+                    className="text-[11px] font-semibold text-sky-200 hover:text-white bg-sky-500/15 hover:bg-sky-500/30 border border-sky-400/30 rounded-md px-2 py-0.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition"
                   >
                     {st.num}. {st.label}
                   </button>
@@ -157,13 +166,19 @@ export function PhaseReferenceBar({
             ))
           : villainSteps.map((st, idx) => {
               const done = doneVillainSteps.includes(st.num);
+              const locked = !canAdvancePhases && st.num !== 4;
               return (
                 <React.Fragment key={st.num}>
                   {idx > 0 && <ChevronRight className="w-3 h-3 text-slate-600 shrink-0" />}
                   <button
+                    disabled={locked}
                     onClick={st.onClick}
-                    title={st.tip}
-                    className={`text-[11px] font-semibold rounded-md px-2 py-0.5 border cursor-pointer transition ${
+                    title={
+                      locked
+                        ? `Només el Primer Jugador (${firstPlayerName}) pot avançar la Fase del Vilà.`
+                        : st.tip
+                    }
+                    className={`text-[11px] font-semibold rounded-md px-2 py-0.5 border cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition ${
                       done
                         ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300 line-through opacity-75"
                         : "bg-red-500/15 hover:bg-red-500/30 border-red-400/30 text-red-100 hover:text-white"
@@ -175,6 +190,11 @@ export function PhaseReferenceBar({
                 </React.Fragment>
               );
             })}
+        {!canAdvancePhases && (
+          <span className="ml-2 px-2 py-0.5 rounded bg-black/50 border border-amber-400/50 text-[10px] font-black text-amber-200">
+            👑 Control de fases: {firstPlayerName}
+          </span>
+        )}
       </div>
 
       <button

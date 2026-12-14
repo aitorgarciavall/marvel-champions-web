@@ -264,6 +264,9 @@ export function GameTable({
   const canControl = (playerId: string) =>
     playerId === myPlayerId || (isHost && playerId.startsWith("local_")) || players.length === 1;
 
+  const firstPlayer = players[state.firstPlayerIndex] ?? players[0];
+  const isFirstPlayerController = firstPlayer ? canControl(firstPlayer.id) : true;
+
   const shareUrl =
     typeof window !== "undefined"
       ? `${window.location.origin}${window.location.pathname}?room=${state.roomId}`
@@ -611,39 +614,61 @@ export function GameTable({
           </div>
         </div>
 
-        {/* Phase Helper Buttons */}
+        {/* Phase Helper Buttons — Controlled by the First Player (official rule!) */}
         <div className="flex items-center gap-1.5 flex-wrap">
           {state.phase === "player" ? (
             <button
+              disabled={!isFirstPlayerController}
               onClick={() => onDispatch({ type: "END_PLAYER_PHASE" })}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow cursor-pointer"
-              title="Prepara totes les cartes, roba fins a la mida de mà i passa a la Fase del Vilà"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-35 disabled:cursor-not-allowed text-white text-xs font-bold shadow cursor-pointer"
+              title={
+                isFirstPlayerController
+                  ? "Prepara totes les cartes, roba fins a la mida de mà i passa a la Fase del Vilà"
+                  : `Només el Primer Jugador (${firstPlayer?.name ?? "J1"}) pot avançar la fase.`
+              }
             >
               <FastForward className="w-3.5 h-3.5" /> Fi Fase Jugadors
             </button>
           ) : (
             <>
               <button
+                disabled={!isFirstPlayerController}
                 onClick={() => onDispatch({ type: "ADD_ESCALATION_THREAT" })}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 text-xs font-bold cursor-pointer"
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-35 disabled:cursor-not-allowed border border-amber-400/50 text-amber-200 text-xs font-bold cursor-pointer"
+                title={
+                  isFirstPlayerController
+                    ? "Pas 1: Sumar amenaça base + acceleració al Pla Principal"
+                    : `Només el Primer Jugador (${firstPlayer?.name ?? "J1"}) pot avançar la Fase del Vilà.`
+                }
               >
                 <AlertTriangle className="w-3.5 h-3.5" /> +Amenaça (Pas 1)
               </button>
               <button
+                disabled={!isFirstPlayerController}
                 onClick={() =>
                   onDispatch({
                     type: "VILLAIN_ACTIVATE",
                     targetPlayerId: controlledPlayer.id,
                   })
                 }
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600/30 hover:bg-red-600/50 border border-red-500/50 text-red-200 text-xs font-bold cursor-pointer"
-                title="El vilà ataca (si estàs en Heroi) o conspira (si estàs en Alter-Ego), comprovant Atordit/Confús i repartint 1 Impuls"
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600/30 hover:bg-red-600/50 disabled:opacity-35 disabled:cursor-not-allowed border border-red-500/50 text-red-200 text-xs font-bold cursor-pointer"
+                title={
+                  isFirstPlayerController
+                    ? "El vilà ataca (Heroi) o conspira (Alter-Ego) contra el jugador seleccionat"
+                    : `Només el Primer Jugador (${firstPlayer?.name ?? "J1"}) pot activar el Vilà.`
+                }
               >
                 <Swords className="w-3.5 h-3.5" /> Activar Vilà
               </button>
               <button
+                disabled={!isFirstPlayerController}
                 onClick={() => onDispatch({ type: "NEXT_ROUND" })}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-35 disabled:cursor-not-allowed text-white text-xs font-bold shadow cursor-pointer"
+                title={
+                  isFirstPlayerController
+                    ? "Passa la fitxa de Primer Jugador al següent heroi i comença la següent ronda"
+                    : `Només el Primer Jugador (${firstPlayer?.name ?? "J1"}) pot iniciar la següent ronda.`
+                }
               >
                 <RefreshCw className="w-3.5 h-3.5" /> Següent Ronda
               </button>
@@ -651,9 +676,14 @@ export function GameTable({
           )}
 
           <button
+            disabled={!isFirstPlayerController && !isHost}
             onClick={() => onDispatch({ type: "PASS_FIRST_PLAYER" })}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-amber-200 cursor-pointer"
-            title="Passar fitxa de Primer Jugador"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-45 disabled:cursor-not-allowed border border-slate-700 text-xs font-semibold text-amber-200 cursor-pointer"
+            title={
+              isFirstPlayerController || isHost
+                ? "Passar fitxa de Primer Jugador al següent heroi"
+                : `Primer Jugador actual: ${firstPlayer?.name ?? "J1"}`
+            }
           >
             <Crown className="w-3.5 h-3.5 text-amber-400" />
             {players[state.firstPlayerIndex]?.name ?? "J1"}
@@ -745,6 +775,8 @@ export function GameTable({
       <PhaseReferenceBar
         state={state}
         controlledPlayerId={controlledPlayer.id}
+        canAdvancePhases={isFirstPlayerController}
+        firstPlayerName={firstPlayer?.name ?? "J1"}
         onDispatch={onDispatch}
       />
 
