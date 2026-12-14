@@ -75,6 +75,8 @@ import {
   getCardStatModifiers,
   getDamagePreventionInfo,
   getEventFormRestriction,
+  getIdentityActiveAbilities,
+  getIdentityCounterMeta,
   getPlayerAoeDamageInfo,
   getResourceBonusHint,
   getResourceValueForTarget,
@@ -100,6 +102,8 @@ import { RevealedEncounterModal } from "@/components/RevealedEncounterModal";
 import { QuickResponseToast } from "@/components/QuickResponseToast";
 import { PhaseReferenceBar } from "@/components/PhaseReferenceBar";
 import { CampaignLogModal } from "@/components/CampaignLogModal";
+import { IdentityAbilityModal } from "@/components/IdentityAbilityModal";
+import { isIdentityActiveAbilityDisabled } from "@/lib/identityAbilities";
 import {
   GuidedPracticeBar,
   type PracticeProgress,
@@ -2066,6 +2070,8 @@ export function GameTable({
               const idResAbility = getCardResourceAbility(idCard);
               const idCostAbility = getCardCostReductionAbility(idCard);
               const idDrawAbility = getCardDrawAbility(idCard);
+              const idActiveAbilities = getIdentityActiveAbilities(idCard);
+              const idCounterMeta = getIdentityCounterMeta(activeIdentityCode);
               const editable = canControl(player.id);
               const isFocused = player.id === controlledPlayer.id;
               const hpPct = player.maxHp > 0 ? Math.min(100, (player.hp / player.maxHp) * 100) : 0;
@@ -2103,6 +2109,66 @@ export function GameTable({
                           title="Reducció de cost activa per a la següent carta d'aquest jugador"
                         >
                           🏷️ {(player.nextCardCostDiscount ?? 0) >= 50 ? "Cost 0" : `-${player.nextCardCostDiscount} Cost`}
+                        </span>
+                      )}
+                      {!player.isAlterEgo && activeIdentityCode === "04031a" && (player.roundAspectBonuses?.length ?? 0) > 0 && (
+                        <span
+                          className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-400/70 text-[10px] font-black text-rose-100"
+                          title={`Agilitat Sobrehumana: aspectes jugats aquesta ronda (${player.roundAspectBonuses?.join(", ")})`}
+                        >
+                          🕷️ +{player.roundAspectBonuses!.length} INT/ATC/DEF
+                        </span>
+                      )}
+                      {idCounterMeta && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-400/60 text-[10px] font-black text-emerald-200">
+                          {idCounterMeta.icon} {idCounterMeta.label}: {player.identityCounters ?? 0}
+                          {idCounterMeta.max ? `/${idCounterMeta.max}` : ""}
+                          {editable && (
+                            <>
+                              <button
+                                onClick={() =>
+                                  onDispatch({
+                                    type: "ADJUST_IDENTITY_COUNTER",
+                                    playerId: player.id,
+                                    delta: -1,
+                                  })
+                                }
+                                className="ml-0.5 px-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                                title="-1 comptador"
+                              >
+                                −
+                              </button>
+                              <button
+                                onClick={() =>
+                                  onDispatch({
+                                    type: "ADJUST_IDENTITY_COUNTER",
+                                    playerId: player.id,
+                                    delta: 1,
+                                  })
+                                }
+                                className="px-1 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 cursor-pointer"
+                                title="+1 comptador"
+                              >
+                                +
+                              </button>
+                            </>
+                          )}
+                        </span>
+                      )}
+                      {(player.tuckedCards?.length ?? 0) > 0 && (
+                        <span
+                          className="px-1.5 py-0.5 rounded bg-purple-950/80 border border-purple-400/60 text-[10px] font-black text-purple-200"
+                          title="Cartes ficades sota la identitat"
+                        >
+                          🕷️ Sota identitat: {player.tuckedCards!.length}
+                        </span>
+                      )}
+                      {(player.setAsideCards?.length ?? 0) > 0 && (
+                        <span
+                          className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-[10px] font-bold text-slate-300"
+                          title="Cartes apartades fora de joc"
+                        >
+                          📦 Apartades: {player.setAsideCards!.length}
                         </span>
                       )}
                       {player.alterEgoCode === "14001b" &&
@@ -2359,7 +2425,8 @@ export function GameTable({
                               const icon = iconMap[idResAbility.resource].repeat(idResAbility.amount);
                               const used = Boolean(
                                 (idResAbility.oncePerRound && player.identityAbilityUsedThisRound) ||
-                                  (idResAbility.requiresExhaust && player.identityExhausted)
+                                  (idResAbility.requiresExhaust && player.identityExhausted) ||
+                                  (idResAbility.consumesIdentityCounter && (player.identityCounters ?? 0) <= 0)
                               );
                               return (
                                 <button
@@ -2458,6 +2525,99 @@ export function GameTable({
                                 </button>
                               );
                             })()}
+
+                            {/* GROUP 2 & 3: Active Hero / Alter-Ego Identity Abilities */}
+                            {idActiveAbilities.map((ab) => {
+                              const disabled = isIdentityActiveAbilityDisabled(
+                                player,
+                                ab.id,
+                                ab.limit,
+                                ab.requiresExhaust
+                              );
+                              const toneCls =
+                                ab.tone === "amber"
+                                  ? "bg-amber-500/25 hover:bg-amber-500/45 border-amber-400/60 text-amber-100"
+                                  : ab.tone === "emerald"
+                                  ? "bg-emerald-500/25 hover:bg-emerald-500/45 border-emerald-400/60 text-emerald-100"
+                                  : ab.tone === "rose"
+                                  ? "bg-rose-500/25 hover:bg-rose-500/45 border-rose-400/60 text-rose-100"
+                                  : ab.tone === "purple"
+                                  ? "bg-purple-500/25 hover:bg-purple-500/45 border-purple-400/60 text-purple-100"
+                                  : "bg-sky-500/25 hover:bg-sky-500/45 border-sky-400/60 text-sky-100";
+                              return (
+                                <button
+                                  key={ab.id}
+                                  disabled={disabled}
+                                  onClick={() =>
+                                    onDispatch({
+                                      type: "USE_IDENTITY_ABILITY",
+                                      playerId: player.id,
+                                      abilityId: ab.id,
+                                    })
+                                  }
+                                  className={`w-full px-2 py-1 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed border text-[10px] font-black cursor-pointer ${toneCls}`}
+                                  title={ab.tooltip}
+                                >
+                                  {disabled && ab.limit !== "none" ? `✓ ${ab.label}` : ab.label}
+                                </button>
+                              );
+                            })}
+
+                            {/* Magik Hero (45030a): Faceup top deck preview + 1/phase play with -1 cost */}
+                            {!player.isAlterEgo && activeIdentityCode === "45030a" && player.deck.length > 0 && (() => {
+                              const topInfo = catalog.byCode.get(player.deck[0].code);
+                              const usedTop = Boolean(player.identityPhaseFlags?.magik_top_play);
+                              return (
+                                <div className="w-full rounded-lg border border-fuchsia-400/60 bg-fuchsia-950/60 p-1.5 text-[10px] space-y-1">
+                                  <div className="flex items-center justify-between gap-1 text-fuchsia-200 font-bold">
+                                    <span className="truncate">🔮 Top: {topInfo?.name ?? player.deck[0].code}</span>
+                                    {topInfo && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setModalCard(topInfo)}
+                                        className="px-1 rounded bg-slate-900 text-sky-300 cursor-pointer"
+                                        title="Veure carta superior"
+                                      >
+                                        👁️
+                                      </button>
+                                    )}
+                                  </div>
+                                  <button
+                                    disabled={usedTop}
+                                    onClick={() =>
+                                      onDispatch({ type: "PLAY_TOP_DECK_CARD", playerId: player.id })
+                                    }
+                                    className="w-full px-1.5 py-0.5 rounded bg-fuchsia-500/30 hover:bg-fuchsia-500/50 disabled:opacity-40 text-fuchsia-100 font-black cursor-pointer"
+                                  >
+                                    {usedTop ? "✓ Top usat aquesta fase" : "✨ Preparar Top (-1 cost)"}
+                                  </button>
+                                </div>
+                              );
+                            })()}
+
+                            {/* Falcon Hero (53001a): Faceup top encounter deck card during player phase */}
+                            {!player.isAlterEgo &&
+                              activeIdentityCode === "53001a" &&
+                              state.phase === "player" &&
+                              state.villain &&
+                              state.villain.encounterDeck.length > 0 && (() => {
+                                const topEnc = catalog.byCode.get(state.villain.encounterDeck[0].code);
+                                return (
+                                  <div className="w-full rounded-lg border border-amber-400/60 bg-amber-950/50 p-1.5 text-[10px] flex items-center justify-between gap-1 text-amber-200 font-bold">
+                                    <span className="truncate">🦅 Top Encontre: {topEnc?.name ?? "Carta"}</span>
+                                    {topEnc && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setModalCard(topEnc)}
+                                        className="px-1 rounded bg-slate-900 text-sky-300 cursor-pointer"
+                                        title="Veure carta superior d'encontres"
+                                      >
+                                        👁️
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                           </div>
                         )}
                       </div>
@@ -3715,7 +3875,8 @@ export function GameTable({
           if (controlledIdRes) {
             const used = Boolean(
               (controlledIdRes.oncePerRound && controlledPlayer.identityAbilityUsedThisRound) ||
-                (controlledIdRes.requiresExhaust && controlledPlayer.identityExhausted)
+                (controlledIdRes.requiresExhaust && controlledPlayer.identityExhausted) ||
+                (controlledIdRes.consumesIdentityCounter && (controlledPlayer.identityCounters ?? 0) <= 0)
             );
             if (!used) {
               const icon = resIconMap[controlledIdRes.resource].repeat(controlledIdRes.amount);
@@ -4788,6 +4949,16 @@ export function GameTable({
           onDispatch({ type: "CANCEL_REVEALED_ENCOUNTER", ...payload })
         }
         onInspectCard={(c) => setModalCard(c)}
+      />
+
+      {/* IDENTITY ACTIVE ABILITY / PEEK / SEARCH MODAL */}
+      <IdentityAbilityModal
+        state={state}
+        catalog={catalog}
+        canControl={canControl}
+        onResolve={(payload) => onDispatch({ type: "RESOLVE_IDENTITY_MODAL", ...payload })}
+        onCancel={() => onDispatch({ type: "CANCEL_IDENTITY_MODAL" })}
+        onInspect={(c) => setModalCard(c)}
       />
 
       {/* CARD INSPECTOR MODAL */}

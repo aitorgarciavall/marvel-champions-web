@@ -78,6 +78,19 @@ import {
   type CardCatalogIndex,
   type ResourceEvalContext,
 } from "@/lib/cards";
+import {
+  applyBasicActionIdentityTriggers,
+  applyCardPlayedIdentityTriggers,
+  applyDefeatIdentityTriggers,
+  applyExtendedFormChangeResponses,
+  applyGrootDamageAbsorption,
+  applyIdentitySetupRules,
+  applyPlayerTookDamageIdentityTriggers,
+  applyPreEndPlayerPhaseIdentityTriggers,
+  applyStartPlayerPhaseIdentityTriggers,
+  resolveIdentityModal,
+  triggerIdentityActiveAbility,
+} from "@/lib/identityAbilities";
 
 export function uid(prefix = "c"): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
@@ -281,6 +294,46 @@ export function getEffectiveHeroStats(
     }).length;
     const cappedAdd = Math.max(0, Math.min(7, baseHandSize + techUpgrades) - baseHandSize);
     bonusHandSize += cappedAdd;
+  }
+
+  // Spider-Woman Hero (04031a): Superhuman Agility (+1 THW/ATK/DEF per unique aspect played this round)
+  if (!player.isAlterEgo && idCard?.code === "04031a" && (player.roundAspectBonuses?.length ?? 0) > 0) {
+    const n = player.roundAspectBonuses!.length;
+    bonusThwart += n;
+    bonusAttack += n;
+    bonusDefense += n;
+  }
+
+  // Adam Warlock Leadership / round Hero stat bonus
+  if (!player.isAlterEgo && (player.roundHeroStatBonus ?? 0) > 0) {
+    bonusThwart += player.roundHeroStatBonus!;
+    bonusAttack += player.roundHeroStatBonus!;
+    bonusDefense += player.roundHeroStatBonus!;
+  }
+
+  // Drax Hero (19001a): +1 ATK per vengeance counter
+  if (!player.isAlterEgo && idCard?.code === "19001a" && (player.identityCounters ?? 0) > 0) {
+    bonusAttack += player.identityCounters!;
+  }
+
+  // Wonder Man Hero (58001a): +1 ATK per card tucked under Ionic Physiology (tracked via counters)
+  if (!player.isAlterEgo && idCard?.code === "58001a") {
+    const ionic = player.playArea.find((c) => c.code === "58002");
+    if (ionic && ionic.counters > 0) {
+      bonusAttack += ionic.counters;
+    }
+  }
+
+  // Vision AE (26001b): Dense (+2 REC), Intangible (+1 hand size)
+  if (player.isAlterEgo && idCard?.code === "26001b") {
+    const massForm = player.playArea.find((c) => catalog.byCode.get(c.code)?.card_set_code === "vision" && catalog.byCode.get(c.code)?.permanent);
+    if (massForm) {
+      if (massForm.faceDown) {
+        bonusRecover += 2; // Dense side
+      } else {
+        bonusHandSize += 1; // Intangible side
+      }
+    }
   }
 
   return {
@@ -778,6 +831,12 @@ export type GameAction =
   | { type: "ADD_ESCALATION_THREAT" }
   | { type: "NEXT_ROUND" }
   | { type: "PASS_FIRST_PLAYER" }
+  | { type: "USE_IDENTITY_ABILITY"; playerId: string; abilityId: string }
+  | { type: "RESOLVE_IDENTITY_MODAL"; selectedUids?: string[]; optionId?: string }
+  | { type: "CANCEL_IDENTITY_MODAL" }
+  | { type: "ADJUST_IDENTITY_COUNTER"; playerId: string; delta: number }
+  | { type: "USE_CHAOS_CONTROL"; playerId: string; boostCardUid: string }
+  | { type: "PLAY_TOP_DECK_CARD"; playerId: string }
   | { type: "SEND_CHAT"; actor: string; message: string };
 
 function pushLog(
@@ -1380,6 +1439,17 @@ function dealDamageToTarget(
         { ranged: true } // Overkill excess damage does not trigger Villain Retaliate
       );
     }
+    const excessDmg = Math.max(0, nextDamage - maxHp);
+    const attackerPlayerId = opts?.attacker?.playerId ?? owner.id;
+    nextState = applyDefeatIdentityTriggers(
+      nextState,
+      attackerPlayerId,
+      "minion",
+      cleaned,
+      excessDmg,
+      Boolean(opts?.attacker),
+      catalog
+    );
     return nextState;
   }
 
@@ -1541,7 +1611,7 @@ function removeThreatFromTarget(
       return nextP;
     });
 
-    return {
+    let nextStateAfterSs: GameState = {
       ...state,
       players: playersAfterSs,
       pendingPrompt:
@@ -1574,6 +1644,18 @@ function removeThreatFromTarget(
         }!${reminder}`
       ),
     };
+    // Identify thwarter player by label prefix or active hero matching
+    const actorP = state.players.find((p) => thwarterLabel.startsWith(p.name));
+    nextStateAfterSs = applyDefeatIdentityTriggers(
+      nextStateAfterSs,
+      actorP?.id,
+      "side_scheme",
+      cleaned,
+      0,
+      false,
+      catalog
+    );
+    return nextStateAfterSs;
   }
 
   return {
@@ -1674,22 +1756,48 @@ function routeRevealedEncounter(
     : baseState.lastRevealedEncounter;
 
   if (info?.type_code === "minion") {
-    const players = baseState.players.map((p) =>
-      p.id === playerId
-        ? { ...p, engagedMinions: [...p.engagedMinions, revealed] }
-        : p
+    let nextLog = pushLog(
+      baseState.log,
+      actorName,
+      `revela el sequaç "${cardName}" (entra enfrontat a ${actorName})${
+        isQuickstrikeHero ? " · ⚡ ASSALT RÀPID!" : ""
+      }${hasSurge ? " · 🌊 ONADA!" : ""}.`
     );
+    let nextVillain = baseState.villain;
+    const players = baseState.players.map((p) => {
+      if (p.id !== playerId) return p;
+      const engagedP: PlayerState = { ...p, engagedMinions: [...p.engagedMinions, revealed] };
+      // Thor Hero (06001a): "Have at thee!" -> after you engage a minion, draw 2 cards (1/phase)!
+      if (
+        !engagedP.isAlterEgo &&
+        getActiveIdentityCode(engagedP) === "06001a" &&
+        !engagedP.identityPhaseFlags?.thor_engage
+      ) {
+        const res = drawFromPlayerDeck(
+          {
+            ...engagedP,
+            identityPhaseFlags: { ...(engagedP.identityPhaseFlags ?? {}), thor_engage: true },
+          },
+          2,
+          nextLog,
+          nextVillain
+        );
+        nextVillain = res.villain;
+        nextLog = pushLog(
+          res.log,
+          engagedP.name,
+          `⚡ "Have at thee!" (Thor): s'enfronta a un sequaç i roba 2 cartes!`
+        );
+        return res.player;
+      }
+      return engagedP;
+    });
     return {
       ...baseState,
       players,
+      villain: nextVillain,
       lastRevealedEncounter: alertPayload,
-      log: pushLog(
-        baseState.log,
-        actorName,
-        `revela el sequaç "${cardName}" (entra enfrontat a ${actorName})${
-          isQuickstrikeHero ? " · ⚡ ASSALT RÀPID!" : ""
-        }${hasSurge ? " · 🌊 ONADA!" : ""}.`
-      ),
+      log: nextLog,
     };
   }
 
@@ -1752,7 +1860,7 @@ function routeRevealedEncounter(
     ? " · 🌊 ONADA!"
     : "";
 
-  return {
+  let afterEnc: GameState = {
     ...baseState,
     villain: {
       ...baseState.villain!,
@@ -1767,6 +1875,10 @@ function routeRevealedEncounter(
       })${formEffectTag} → resol l'efecte i va al descart d'encontres.`
     ),
   };
+  if (info?.type_code === "treachery") {
+    afterEnc = applyDefeatIdentityTriggers(afterEnc, playerId, "treachery", revealed, 0, false, catalog);
+  }
+  return afterEnc;
 }
 
 function getZoneArray(state: GameState, zone: CardZone, playerId?: string): CardInstance[] {
@@ -2060,6 +2172,9 @@ export function applyGameAction(
         addSetCards((c) => c.card_set_code === modOpt.setCode && !/[ab]$/i.test(c.code));
       }
 
+      const setupSideSchemes: CardInstance[] = [];
+      const setupLogs: string[] = [];
+
       const players: PlayerState[] = state.lobbyPlayers.map((lp) => {
         const heroCard = catalog.byCode.get(lp.deckChoice.heroCode) ?? catalog.byCode.get("01001a");
         const heroCode = heroCard?.code ?? "01001a";
@@ -2107,7 +2222,26 @@ export function applyGameAction(
           }
         }
 
-        const shuffledDeck = shuffle(deckCards);
+        let shuffledDeck = shuffle(deckCards);
+
+        // Cable (40001a): Setup -> Search deck for a player side scheme and put it into play!
+        if (heroCode === "40001a") {
+          const pssIdx = shuffledDeck.findIndex(
+            (c) => catalog.byCode.get(c.code)?.type_code === "player_side_scheme"
+          );
+          if (pssIdx !== -1) {
+            const [pss] = shuffledDeck.splice(pssIdx, 1);
+            const pssInfo = catalog.byCode.get(pss.code);
+            const pssThreat =
+              calcThreat(pssInfo, numPlayers, "base_threat") || pssInfo?.base_threat || 3;
+            setupSideSchemes.push({ ...pss, threat: pssThreat });
+            shuffledDeck = shuffle(shuffledDeck);
+            setupLogs.push(
+              `${lp.name}: Setup Soldier X → "${pssInfo?.name ?? pss.code}" entra en joc (${pssThreat} amenaça)!`
+            );
+          }
+        }
+
         const openingHandSize = alterEgoCard?.hand_size ?? 6;
         const hand = shuffledDeck.slice(0, openingHandSize);
         const deck = shuffledDeck.slice(openingHandSize);
@@ -2176,7 +2310,7 @@ export function applyGameAction(
         );
         const startMaxHp = maxHp + setupHpBonus;
 
-        return {
+        const basePlayer: PlayerState = {
           id: lp.id,
           name: lp.name,
           isHost: lp.isHost,
@@ -2205,6 +2339,13 @@ export function applyGameAction(
           deckName: lp.deckChoice.deckName,
           aspect: lp.deckChoice.aspect,
         };
+
+        // GROUP 1: Run automatic identity Setup rules (Cap's Shield, Element Gun, Organic Steel, Venom weapon mill, Spectrum facedown, Phoenix 4 counters, Set-aside cards...)
+        const setupRes = applyIdentitySetupRules(basePlayer, allCards, catalog);
+        for (const note of setupRes.setupNotes) {
+          setupLogs.push(`${lp.name}: ${note}`);
+        }
+        return setupRes.player;
       });
 
       const villain: VillainState = {
@@ -2231,12 +2372,22 @@ export function applyGameAction(
         mainSchemeThreat: startThreat,
         mainSchemeThreshold: maxThreat,
         accelerationTokens: 0,
-        sideSchemes: [],
+        sideSchemes: setupSideSchemes,
         environments: [],
         encounterDeck: shuffle(encounterCards),
         encounterDiscard: [],
         victoryDisplay: [],
       };
+
+      let startLog = pushLog(
+        state.log,
+        "Partida",
+        `Comença la partida contra ${villain.setName} (${villain.difficulty === "expert" ? "Expert" : "Estàndard"} + ${villain.modularName})! Ronda 1 — Fase dels Jugadors.`,
+        "phase"
+      );
+      for (const sl of setupLogs) {
+        startLog = pushLog(startLog, "Preparació", sl, "system");
+      }
 
       return {
         ...state,
@@ -2250,12 +2401,7 @@ export function applyGameAction(
         epicAreasEnabled: false,
         players,
         villain,
-        log: pushLog(
-          state.log,
-          "Partida",
-          `Comença la partida contra ${villain.setName} (${villain.difficulty === "expert" ? "Expert" : "Estàndard"} + ${villain.modularName})! Ronda 1 — Fase dels Jugadors.`,
-          "phase"
-        ),
+        log: startLog,
         updatedAt: now,
       };
     }
@@ -2354,6 +2500,18 @@ export function applyGameAction(
             state.log,
             target.name,
             "⚠️ Ja has girat d'identitat aquesta ronda (límit d'1 canvi de forma per ronda).",
+            "system"
+          ),
+          updatedAt: now,
+        };
+      }
+      if (!target.isAlterEgo && target.identityPhaseFlags?.jj_incognito_locked && !action.force) {
+        return {
+          ...state,
+          log: pushLog(
+            state.log,
+            target.name,
+            "⚠️ Mode Incògnit (Jessica Jones): no pots tornar a Alter-Ego aquesta fase!",
             "system"
           ),
           updatedAt: now,
@@ -2530,6 +2688,9 @@ export function applyGameAction(
           }
         }
       }
+
+      // GROUP 5: Extended form-change responses (Drax, Spectrum, War Machine, Miles, Colossus AE, Rogue, Bishop, Magik, Iceman, Magneto, Echo, Elektra)
+      afterFlip = applyExtendedFormChangeResponses(afterFlip, target.id, nextCard, catalog);
 
       return afterFlip;
     }
@@ -3604,6 +3765,15 @@ export function applyGameAction(
         }
       }
 
+      // GROUP 6: Card-played identity triggers (Spider-Woman, Natasha, Ms. Marvel, Gamora, Nebula AE, Angel/Archangel, Falcon, Hulkling, Iron Fist!)
+      afterPlayState = applyCardPlayedIdentityTriggers(
+        afterPlayState,
+        player.id,
+        targetCard,
+        targetInfo,
+        catalog
+      );
+
       return afterPlayState;
     }
 
@@ -3737,7 +3907,7 @@ export function applyGameAction(
             ? { ...p, identityExhausted: true, hp: nextHp }
             : p
         );
-        return {
+        const afterRec: GameState = {
           ...state,
           players,
           log: pushLog(
@@ -3749,6 +3919,7 @@ export function applyGameAction(
           ),
           updatedAt: now,
         };
+        return applyBasicActionIdentityTriggers(afterRec, player.id, "recover", catalog, allCards);
       }
 
       // Attack / Thwart / Defend require Hero form!
@@ -3915,7 +4086,7 @@ export function applyGameAction(
             ),
           };
         }
-        return afterAtk;
+        return applyBasicActionIdentityTriggers(afterAtk, player.id, "attack", catalog, allCards);
       }
 
       if (action.kind === "thwart") {
@@ -4014,7 +4185,7 @@ export function applyGameAction(
             ),
           };
         }
-        return afterThw;
+        return applyBasicActionIdentityTriggers(afterThw, player.id, "thwart", catalog, allCards);
       }
 
       return state;
@@ -4592,28 +4763,41 @@ export function applyGameAction(
         const defPlayerId = act.defenderPlayerId ?? targetPlayer.id;
         const defPlayer = players.find((p) => p.id === defPlayerId) ?? targetPlayer;
         const defStat = getEffectiveHeroStats(defPlayer, catalog).defense;
-        const netDamage = act.preventAllDamage
+        const rawNetDamage = act.preventAllDamage
           ? 0
           : Math.max(0, effectiveAttackPower - defStat);
+        const grootAbs = applyGrootDamageAbsorption(defPlayer, rawNetDamage);
+        const netDamage = grootAbs.remainingDamage;
+        const isLukeCage = getActiveIdentityCode(defPlayer) === "62001a" || getActiveIdentityCode(defPlayer) === "62001b";
+        const effectivePiercing = hasPiercing && !isLukeCage;
         defenderTookZeroDamage = netDamage === 0;
 
-        if (netDamage > 0 && defPlayer.status.tough && !hasPiercing) {
+        if (netDamage > 0 && defPlayer.status.tough && !effectivePiercing) {
           defenderTookZeroDamage = true;
+          const lukeRecoil = isLukeCage ? 1 : 0;
+          const afterToughHp = Math.max(0, defPlayer.hp - lukeRecoil);
           players = players.map((p) =>
             p.id === defPlayer.id
-              ? { ...p, identityExhausted: true, status: { ...p.status, tough: false } }
+              ? {
+                  ...grootAbs.nextPlayer,
+                  identityExhausted: true,
+                  hp: afterToughHp,
+                  status: { ...p.status, tough: false },
+                }
               : p
           );
-          logMsg = `ataca (${totalPower}${boostSummary} - ${defStat} DEF = ${netDamage}), però ${defPlayer.name} absorbeix el dany amb DUR!`;
+          logMsg = `ataca (${totalPower}${boostSummary} - ${defStat} DEF = ${rawNetDamage}), però ${defPlayer.name} absorbeix el dany amb DUR${
+            isLukeCage ? ` (Pell Irrompible: -1 PV → ${afterToughHp}/${defPlayer.maxHp})` : ""
+          }!`;
         } else {
           const nextHp = Math.max(0, defPlayer.hp - netDamage);
           players = players.map((p) =>
             p.id === defPlayer.id
               ? {
-                  ...p,
+                  ...grootAbs.nextPlayer,
                   identityExhausted: true,
                   hp: nextHp,
-                  status: hasPiercing ? { ...p.status, tough: false } : p.status,
+                  status: effectivePiercing ? { ...p.status, tough: false } : p.status,
                 }
               : p
           );
@@ -4623,24 +4807,38 @@ export function applyGameAction(
               : (act.damageReduction ?? 0) > 0
               ? ` - ${act.damageReduction} prevenció`
               : ""
-          } - ${defStat} DEF = ${netDamage} dany) a ${defPlayer.name} (ara: ${nextHp}/${defPlayer.maxHp} PV).`;
+          } - ${defStat} DEF${
+            grootAbs.absorbed > 0 ? ` - ${grootAbs.absorbed} Creixement` : ""
+          } = ${netDamage} dany) a ${defPlayer.name} (ara: ${nextHp}/${defPlayer.maxHp} PV).`;
         }
       } else {
-        if (effectiveAttackPower > 0 && targetPlayer.status.tough && !hasPiercing) {
-          players = players.map((p) =>
-            p.id === targetPlayer.id
-              ? { ...p, status: { ...p.status, tough: false } }
-              : p
-          );
-          logMsg = `ataca sense defensa (${totalPower}${boostSummary}), però ${targetPlayer.name} absorbeix el dany amb DUR!`;
-        } else {
-          const nextHp = Math.max(0, targetPlayer.hp - effectiveAttackPower);
+        const grootAbs = applyGrootDamageAbsorption(targetPlayer, effectiveAttackPower);
+        const netUndefDamage = grootAbs.remainingDamage;
+        const isLukeCage = getActiveIdentityCode(targetPlayer) === "62001a" || getActiveIdentityCode(targetPlayer) === "62001b";
+        const effectivePiercing = hasPiercing && !isLukeCage;
+        if (netUndefDamage > 0 && targetPlayer.status.tough && !effectivePiercing) {
+          const lukeRecoil = isLukeCage ? 1 : 0;
+          const afterToughHp = Math.max(0, targetPlayer.hp - lukeRecoil);
           players = players.map((p) =>
             p.id === targetPlayer.id
               ? {
-                  ...p,
+                  ...grootAbs.nextPlayer,
+                  hp: afterToughHp,
+                  status: { ...p.status, tough: false },
+                }
+              : p
+          );
+          logMsg = `ataca sense defensa (${totalPower}${boostSummary}), però ${targetPlayer.name} absorbeix el dany amb DUR${
+            isLukeCage ? ` (Pell Irrompible: -1 PV → ${afterToughHp}/${targetPlayer.maxHp})` : ""
+          }!`;
+        } else {
+          const nextHp = Math.max(0, targetPlayer.hp - netUndefDamage);
+          players = players.map((p) =>
+            p.id === targetPlayer.id
+              ? {
+                  ...grootAbs.nextPlayer,
                   hp: nextHp,
-                  status: hasPiercing ? { ...p.status, tough: false } : p.status,
+                  status: effectivePiercing ? { ...p.status, tough: false } : p.status,
                 }
               : p
           );
@@ -4650,7 +4848,7 @@ export function applyGameAction(
               : (act.damageReduction ?? 0) > 0
               ? ` - ${act.damageReduction} prevenció = ${effectiveAttackPower}`
               : ""
-          }) a ${targetPlayer.name} (ara: ${nextHp}/${targetPlayer.maxHp} PV).`;
+          }${grootAbs.absorbed > 0 ? ` - ${grootAbs.absorbed} Creixement = ${netUndefDamage}` : ""}) a ${targetPlayer.name} (ara: ${nextHp}/${targetPlayer.maxHp} PV).`;
         }
       }
 
@@ -4666,6 +4864,53 @@ export function applyGameAction(
         log: pushLog(state.log, state.villain.setName, logMsg, "phase"),
         updatedAt: now,
       };
+
+      // GROUP 6: Post-attack & post-damage identity triggers (Deadpool, X-23, Spider-Ham, Bishop, Drax!)
+      if (act.defenseMode !== "ally") {
+        const hitPlayerId =
+          act.defenseMode === "hero" ? act.defenderPlayerId ?? targetPlayer.id : targetPlayer.id;
+        const beforeP = state.players.find((p) => p.id === hitPlayerId);
+        const afterP = nextState.players.find((p) => p.id === hitPlayerId);
+        const actualDmg = beforeP && afterP ? Math.max(0, beforeP.hp - afterP.hp) : 0;
+        if (actualDmg > 0) {
+          nextState = applyPlayerTookDamageIdentityTriggers(
+            nextState,
+            hitPlayerId,
+            actualDmg,
+            true,
+            catalog
+          );
+        }
+        // Drax Hero (19001a): After villain attacks Drax -> +1 vengeance counter (max 3), else draw 1!
+        const draxP = nextState.players.find((p) => p.id === hitPlayerId);
+        if (draxP && !draxP.isAlterEgo && getActiveIdentityCode(draxP) === "19001a" && draxP.hp > 0) {
+          const curV = draxP.identityCounters ?? 0;
+          if (curV < 3) {
+            nextState = {
+              ...nextState,
+              players: nextState.players.map((p) =>
+                p.id === hitPlayerId
+                  ? { ...p, identityCounters: curV + 1, identityCounterLabel: "Venjança" }
+                  : p
+              ),
+              log: pushLog(
+                nextState.log,
+                draxP.name,
+                `💢 Venjança (Drax): +1 comptador de Venjança (${curV + 1}/3)!`
+              ),
+            };
+          } else {
+            const res = drawFromPlayerDeck(draxP, 1, nextState.log, nextState.villain);
+            nextState = {
+              ...nextState,
+              players: nextState.players.map((p) => (p.id === hitPlayerId ? res.player : p)),
+              villain: res.villain,
+              log: pushLog(res.log, draxP.name, `💢 Venjança (Drax al màxim 3/3): roba 1 carta!`),
+            };
+          }
+        }
+      }
+
       nextState = evaluateGameOutcome(nextState, catalog);
 
       // A2. Hero Retaliate X against Villain attack (if attacked Hero survived & Villain is not Ranged!)
@@ -4825,12 +5070,21 @@ export function applyGameAction(
           };
         }
         drawVillainousBoost();
-        const dmg = (info?.attack ?? 1) + villainousBoost;
-        const mPiercing = hasPiercingKeyword(info);
+        const rawDmg = (info?.attack ?? 1) + villainousBoost;
+        const grootAbs = applyGrootDamageAbsorption(owner, rawDmg);
+        const dmg = grootAbs.remainingDamage;
+        const isLukeCage = getActiveIdentityCode(owner) === "62001a" || getActiveIdentityCode(owner) === "62001b";
+        const mPiercing = hasPiercingKeyword(info) && !isLukeCage;
         let nextState: GameState;
+        let actualMinionDmg = 0;
         if (dmg > 0 && owner.status.tough && !mPiercing) {
+          const lukeRecoil = isLukeCage ? 1 : 0;
+          actualMinionDmg = lukeRecoil;
+          const afterToughHp = Math.max(0, owner.hp - lukeRecoil);
           const players = state.players.map((p) =>
-            p.id === owner.id ? { ...p, status: { ...p.status, tough: false } } : p
+            p.id === owner.id
+              ? { ...grootAbs.nextPlayer, hp: afterToughHp, status: { ...p.status, tough: false } }
+              : p
           );
           nextState = {
             ...state,
@@ -4839,35 +5093,47 @@ export function applyGameAction(
             log: pushLog(
               workingLog,
               mName,
-              `ataca ${owner.name} (${dmg}${villainousNote}), però DUR absorbeix el dany!`
+              `ataca ${owner.name} (${rawDmg}${villainousNote}), però DUR absorbeix el dany${
+                isLukeCage ? ` (Pell Irrompible: -1 PV)` : ""
+              }!`
             ),
             updatedAt: now,
           };
         } else {
           const nextHp = Math.max(0, owner.hp - dmg);
-          nextState = evaluateGameOutcome(
-            {
-              ...state,
-              villain: workingVillain,
-              players: state.players.map((p) =>
-                p.id === owner.id
-                  ? {
-                      ...p,
-                      hp: nextHp,
-                      status: mPiercing ? { ...p.status, tough: false } : p.status,
-                    }
-                  : p
-              ),
-              log: pushLog(
-                workingLog,
-                mName,
-                `ataca ${owner.name} per ${dmg} de dany${villainousNote} (${nextHp}/${owner.maxHp} PV).`
-              ),
-              updatedAt: now,
-            },
+          actualMinionDmg = Math.max(0, owner.hp - nextHp);
+          nextState = {
+            ...state,
+            villain: workingVillain,
+            players: state.players.map((p) =>
+              p.id === owner.id
+                ? {
+                    ...grootAbs.nextPlayer,
+                    hp: nextHp,
+                    status: mPiercing ? { ...p.status, tough: false } : p.status,
+                  }
+                : p
+            ),
+            log: pushLog(
+              workingLog,
+              mName,
+              `ataca ${owner.name} per ${dmg} de dany${villainousNote}${
+                grootAbs.absorbed > 0 ? ` (-${grootAbs.absorbed} Creixement)` : ""
+              } (${nextHp}/${owner.maxHp} PV).`
+            ),
+            updatedAt: now,
+          };
+        }
+        if (actualMinionDmg > 0) {
+          nextState = applyPlayerTookDamageIdentityTriggers(
+            nextState,
+            owner.id,
+            actualMinionDmg,
+            true,
             catalog
           );
         }
+        nextState = evaluateGameOutcome(nextState, catalog);
 
         // A2. Hero Retaliate against Minion!
         const updatedOwner = nextState.players.find((p) => p.id === owner.id);
@@ -5765,6 +6031,65 @@ export function applyGameAction(
         );
       }
 
+      if (opt.effect === "return_event_to_hand" && opt.cardUid) {
+        const discCard = player.discard.find((c) => c.uid === opt.cardUid);
+        if (!discCard) return baseCleared;
+        const ci = catalog.byCode.get(discCard.code);
+        return {
+          ...baseCleared,
+          players: baseCleared.players.map((p) =>
+            p.id === player.id
+              ? {
+                  ...p,
+                  identityExhausted: true,
+                  discard: p.discard.filter((c) => c.uid !== discCard.uid),
+                  hand: [...p.hand, { ...discCard, faceDown: false }],
+                }
+              : p
+          ),
+          log: pushLog(
+            baseCleared.log,
+            player.name,
+            `⚡ Morfogenètica (Ms. Marvel): esgota l'heroi i retorna "${ci?.name ?? discCard.code}" a la mà!`
+          ),
+        };
+      }
+
+      if (opt.effect === "flip_psi_energy" && opt.cardUid) {
+        const psi = player.playArea.find((c) => c.uid === opt.cardUid);
+        if (!psi) return baseCleared;
+        const curInfo = catalog.byCode.get(psi.code);
+        const nextCode =
+          curInfo?.linked_to_code ??
+          allCards.find(
+            (c) =>
+              c.card_set_code === "psylocke" &&
+              c.type_code === "upgrade" &&
+              c.permanent &&
+              c.code !== psi.code
+          )?.code ??
+          psi.code;
+        const nextInfo = catalog.byCode.get(nextCode);
+        return {
+          ...baseCleared,
+          players: baseCleared.players.map((p) =>
+            p.id === player.id
+              ? {
+                  ...p,
+                  playArea: p.playArea.map((c) =>
+                    c.uid === psi.uid ? { ...c, code: nextCode } : c
+                  ),
+                }
+              : p
+          ),
+          log: pushLog(
+            baseCleared.log,
+            player.name,
+            `🔮 Control d'Energia Psíquica: gira la millora a "${nextInfo?.name ?? nextCode}"!`
+          ),
+        };
+      }
+
       return baseCleared;
     }
 
@@ -6546,13 +6871,17 @@ export function applyGameAction(
         const idx = (firstIdx + i) % numPlayers;
         const p = updatedPlayers[idx];
         if (!p) continue;
+        // GROUP 4: Hulk Enraged (discard hand before refill) & Iron Fist chi heal
+        const preRes = applyPreEndPlayerPhaseIdentityTriggers(p, nextLog);
+        nextLog = preRes.log;
         const readied: PlayerState = {
-          ...p,
+          ...preRes.player,
           identityExhausted: false,
           basicReadyUsedThisPhase: false,
+          identityPhaseFlags: {},
           resourcePool: emptyResourcePool(),
           nextCardCostDiscount: 0,
-          playArea: p.playArea.map((c) => ({ ...c, exhausted: false })),
+          playArea: preRes.player.playArea.map((c) => ({ ...c, exhausted: false })),
         };
         const targetSize = getHeroHandSize(readied, catalog);
         if (readied.hand.length > targetSize) {
@@ -6621,11 +6950,14 @@ export function applyGameAction(
         ...p,
         flippedThisRound: false,
         identityAbilityUsedThisRound: false,
+        identityPhaseFlags: {},
+        roundAspectBonuses: [],
+        roundHeroStatBonus: 0,
         basicReadyUsedThisPhase: false,
         nextCardCostDiscount: 0,
         resourcePool: emptyResourcePool(),
       }));
-      return {
+      const baseNextRound: GameState = {
         ...state,
         round: nextRound,
         phase: "player",
@@ -6640,6 +6972,8 @@ export function applyGameAction(
         ),
         updatedAt: now,
       };
+      // GROUP 4: Start-of-player-phase triggers (Wolverine Healing Factor +2 PV, Tigra On the Hunt, Rogue, Nebula!)
+      return applyStartPlayerPhaseIdentityTriggers(baseNextRound, catalog);
     }
 
     case "PASS_FIRST_PLAYER": {
@@ -6778,6 +7112,7 @@ export function applyGameAction(
         }
       }
 
+      afterForm = applyExtendedFormChangeResponses(afterForm, target.id, newCard, catalog);
       return afterForm;
     }
 
@@ -7106,6 +7441,13 @@ export function applyGameAction(
             updatedAt: now,
           };
         }
+        if (ability.consumesIdentityCounter && (player.identityCounters ?? 0) <= 0) {
+          return {
+            ...state,
+            log: pushLog(state.log, player.name, `⚠️ ${cardInfo.name} no té comptadors disponibles.`, "system"),
+            updatedAt: now,
+          };
+        }
       } else if (playCardInst) {
         if (ability.requiresExhaust && playCardInst.exhausted) {
           return {
@@ -7195,6 +7537,9 @@ export function applyGameAction(
               identityAbilityUsedThisRound: ability.oncePerRound
                 ? true
                 : p.identityAbilityUsedThisRound,
+              identityCounters: ability.consumesIdentityCounter
+                ? Math.max(0, (p.identityCounters ?? 0) - 1)
+                : p.identityCounters,
             };
           } else if (playCardInst) {
             let nextPlayArea = p.playArea;
@@ -7347,10 +7692,18 @@ export function applyGameAction(
           ? state.players.find((p) => p.id === action.targetPlayerId) ?? player
           : player;
 
+      let nextVillainForCost = state.villain;
+      let dealtEncCard: CardInstance | null = null;
+      if (ability.dealsEncounterCard && nextVillainForCost) {
+        const encRes = drawTopEncounterCard(nextVillainForCost, state.log);
+        nextVillainForCost = encRes.villain;
+        dealtEncCard = encRes.card;
+      }
+
       const players = state.players.map((p) => {
         let nextP = p;
 
-        // 1. Owner pays exhaust / discard / once-per-round
+        // 1. Owner pays exhaust / discard / once-per-round / facedown encounter card (Star-Lord)
         if (p.id === player.id) {
           if (action.source === "identity") {
             nextP = {
@@ -7359,6 +7712,9 @@ export function applyGameAction(
               identityAbilityUsedThisRound: ability.oncePerRound
                 ? true
                 : p.identityAbilityUsedThisRound,
+              dealtEncounter: dealtEncCard
+                ? [...p.dealtEncounter, { ...dealtEncCard, faceDown: true }]
+                : p.dealtEncounter,
             };
           } else if (playCardInst) {
             let nextPlayArea = p.playArea;
@@ -7399,6 +7755,7 @@ export function applyGameAction(
       return {
         ...state,
         players,
+        villain: nextVillainForCost,
         log: pushLog(
           state.log,
           player.name,
@@ -7785,6 +8142,110 @@ export function applyGameAction(
       }
 
       return baseState;
+    }
+
+    case "USE_IDENTITY_ABILITY": {
+      return triggerIdentityActiveAbility(
+        state,
+        action.playerId,
+        action.abilityId,
+        catalog,
+        allCards
+      );
+    }
+
+    case "RESOLVE_IDENTITY_MODAL": {
+      return resolveIdentityModal(
+        state,
+        { selectedUids: action.selectedUids, optionId: action.optionId },
+        catalog,
+        allCards
+      );
+    }
+
+    case "CANCEL_IDENTITY_MODAL": {
+      return { ...state, pendingIdentityModal: null, updatedAt: now };
+    }
+
+    case "ADJUST_IDENTITY_COUNTER": {
+      const players = state.players.map((p) =>
+        p.id === action.playerId
+          ? { ...p, identityCounters: Math.max(0, (p.identityCounters ?? 0) + action.delta) }
+          : p
+      );
+      return { ...state, players, updatedAt: now };
+    }
+
+    case "USE_CHAOS_CONTROL": {
+      // Scarlet Witch Hero (15001a): Replace boost icons on a boost card with top of encounter deck (1/phase)
+      if (!state.villain || !state.pendingActivation) return state;
+      const player = state.players.find((p) => p.id === action.playerId);
+      if (!player || player.isAlterEgo || player.identityPhaseFlags?.scarlet_chaos) return state;
+      const oldBoost = state.villain.boostCards.find((b) => b.uid === action.boostCardUid);
+      if (!oldBoost) return state;
+      const drawn = drawTopEncounterCard(state.villain, state.log);
+      if (!drawn.card) return state;
+      const newBoost: CardInstance = { ...drawn.card, faceDown: false };
+      const oldInfo = catalog.byCode.get(oldBoost.code);
+      const newInfo = catalog.byCode.get(newBoost.code);
+      return {
+        ...state,
+        players: state.players.map((p) =>
+          p.id === player.id
+            ? { ...p, identityPhaseFlags: { ...(p.identityPhaseFlags ?? {}), scarlet_chaos: true } }
+            : p
+        ),
+        villain: {
+          ...drawn.villain,
+          boostCards: drawn.villain.boostCards.map((b) =>
+            b.uid === oldBoost.uid ? newBoost : b
+          ),
+          encounterDiscard: [{ ...oldBoost, faceDown: false }, ...drawn.villain.encounterDiscard],
+        },
+        pendingActivation: {
+          ...state.pendingActivation,
+          boostCardUids: state.pendingActivation.boostCardUids.map((id) =>
+            id === oldBoost.uid ? newBoost.uid : id
+          ),
+        },
+        log: pushLog(
+          drawn.log,
+          player.name,
+          `🔮 Control del Caos (Bruja Escarlata): substitueix l'impuls "${oldInfo?.name}" (${
+            oldInfo?.boost ?? 0
+          } ★) per "${newInfo?.name}" (${newInfo?.boost ?? 0} ★)!`
+        ),
+        updatedAt: now,
+      };
+    }
+
+    case "PLAY_TOP_DECK_CARD": {
+      // Magik Hero (45030a): Once per phase, add top card of deck to hand with -1 cost discount to play immediately!
+      const player = state.players.find((p) => p.id === action.playerId);
+      if (!player || player.isAlterEgo || player.deck.length === 0) return state;
+      if (player.identityPhaseFlags?.magik_top_play) return state;
+      const [top, ...rest] = player.deck;
+      const ti = catalog.byCode.get(top.code);
+      return {
+        ...state,
+        players: state.players.map((p) =>
+          p.id === player.id
+            ? {
+                ...p,
+                deck: rest,
+                hand: [...p.hand, { ...top, faceDown: false }],
+                nextCardCostDiscount: (p.nextCardCostDiscount ?? 0) + 1,
+                identityPhaseFlags: { ...(p.identityPhaseFlags ?? {}), magik_top_play: true },
+              }
+            : p
+        ),
+        log: pushLog(
+          state.log,
+          player.name,
+          `✨ Magik: prepara "${ti?.name ?? top.code}" des del top del maço amb -1 cost!`
+        ),
+        updatedAt: now,
+      };
     }
 
     case "SEND_CHAT": {

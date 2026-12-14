@@ -167,6 +167,13 @@ export function VillainActivationBanner({
       ])
     : [];
 
+  // Scarlet Witch (15001a) Chaos Control: replace face-up boost card with top of encounter deck (1/phase)!
+  const chaosControlPlayers = activeFaceUpBoost
+    ? state.players.filter(
+        (p) => !p.isAlterEgo && getActiveIdentityCode(p) === "15001a" && !p.identityPhaseFlags?.scarlet_chaos
+      )
+    : [];
+
   // E5: Scheme threat prevention interrupts (Emergency, Great Responsibility, Jennifer Walters, Tempus...)
   const schemePrevOptions =
     act.kind === "scheme" && !act.preventAllDamage
@@ -498,7 +505,7 @@ export function VillainActivationBanner({
       )}
 
       {/* E2 / E4 / E5: Available Combat & Scheme Interrupts Strip */}
-      {(dmgPrevOptions.length > 0 || boostCancelOptions.length > 0 || schemePrevOptions.length > 0) && (
+      {(dmgPrevOptions.length > 0 || boostCancelOptions.length > 0 || schemePrevOptions.length > 0 || chaosControlPlayers.length > 0) && (
         <div className="rounded-xl bg-[#0d3b26] border-2 border-[#ffde00] p-3 space-y-2 shadow-[0_0_20px_rgba(255,222,0,0.25)]">
           <div className="text-xs font-black uppercase text-[#ffde00] flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4 text-[#16c963]" />
@@ -572,6 +579,24 @@ export function VillainActivationBanner({
                     </button>
                   )}
                 </div>
+              ))}
+
+            {activeFaceUpBoost &&
+              chaosControlPlayers.map((sw) => (
+                <button
+                  key={`chaos:${sw.id}`}
+                  onClick={() =>
+                    onDispatch({
+                      type: "USE_CHAOS_CONTROL",
+                      playerId: sw.id,
+                      boostCardUid: activeFaceUpBoost.uid,
+                    })
+                  }
+                  className="px-2.5 py-1.5 bg-fuchsia-500 hover:bg-fuchsia-400 text-black text-xs font-black cursor-pointer"
+                  title="Control del Caos (1/fase): Descarta la carta superior del maço d'encontres i compta les seves icones d'impuls en lloc d'aquesta."
+                >
+                  🔮 Control del Caos ({sw.name}) → Substituir Impuls!
+                </button>
               ))}
 
             {schemePrevOptions.map((opt, idx) => (

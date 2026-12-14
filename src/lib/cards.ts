@@ -1356,6 +1356,7 @@ export interface CardResourceAbility {
   amount: number;
   requiresExhaust: boolean;
   consumesUse: boolean;
+  consumesIdentityCounter?: boolean;
   discardsSelf: boolean;
   selfDamage: number;
   oncePerRound: boolean;
@@ -1370,6 +1371,7 @@ export interface CardCostReductionAbility {
   amount: number;
   requiresExhaust: boolean;
   discardsSelf: boolean;
+  dealsEncounterCard?: boolean;
   oncePerRound: boolean;
   formOnly?: "hero" | "alter_ego";
   hint?: string;
@@ -1517,6 +1519,22 @@ export function getCardResourceAbility(card?: CardData): CardResourceAbility | n
   const en = stripHtmlKeepIcons(card.real_text || card.text);
   if (!en) return null;
 
+  // Special case: Spider-Ham (30001a) - Each toon counter can be spent as a [wild] resource
+  if (card.type_code === "hero" && /toon counter on spider-ham can be spent as if it were a \[wild\]/i.test(en)) {
+    return {
+      resource: "wild",
+      amount: 1,
+      requiresExhaust: false,
+      consumesUse: false,
+      consumesIdentityCounter: true,
+      discardsSelf: false,
+      selfDamage: 0,
+      oncePerRound: false,
+      formOnly: "hero",
+      restrictionHint: "Gasta 1 comptador Toon",
+    };
+  }
+
   // Must have a Resource trigger or generate resource sentence
   const resIdx = en.search(/(?:Hero |Alter-Ego )?Resource:/i);
   if (resIdx === -1) return null;
@@ -1631,6 +1649,20 @@ export function getCardCostReductionAbility(card?: CardData): CardCostReductionA
 
   const en = stripHtmlKeepIcons(card.real_text || card.text);
   if (!en) return null;
+
+  // Special case: Star-Lord (17001a) "What could go wrong?" -> deal 1 facedown encounter card to reduce cost by 3 (1/round)
+  if (card.type_code === "hero" && /deal yourself 1 facedown encounter card.*reduce the cost to play that card by (\d+)/i.test(en)) {
+    const m = en.match(/by (\d+)/i);
+    return {
+      amount: m ? parseInt(m[1], 10) : 3,
+      requiresExhaust: false,
+      discardsSelf: false,
+      dealsEncounterCard: true,
+      oncePerRound: true,
+      formOnly: "hero",
+      hint: "+1 carta d'encontre → -3 cost",
+    };
+  }
 
   // Exclude self-cost reducers ("Reduce the cost to play <this card>")
   if (
@@ -2110,4 +2142,601 @@ export function getCardReadyHeroAbility(card?: CardData): CardReadyHeroAbility |
     healSelf: healMatch ? parseInt(healMatch[1], 10) : 0,
     formOnly: /Hero Action/i.test(en) ? "hero" : undefined,
   };
+}
+
+export interface IdentityCounterMeta {
+  label: string;
+  icon: string;
+  max?: number;
+}
+
+/**
+ * Returns counter metadata for Hero/Alter-Ego identities that hold counters directly on the identity card.
+ */
+export function getIdentityCounterMeta(heroCode: string): IdentityCounterMeta | null {
+  switch (heroCode) {
+    case "16001a":
+    case "16001b":
+      return { label: "Creixement", icon: "🌱", max: 10 };
+    case "19001a":
+    case "19001b":
+      return { label: "Venjança", icon: "💢", max: 3 };
+    case "23001a":
+    case "23001b":
+      return { label: "Munició", icon: "🔫" };
+    case "29001a":
+    case "29001b":
+    case "29002a":
+    case "29002b":
+    case "29003a":
+    case "29003b":
+      return { label: "Progrés", icon: "⚙️" };
+    case "30001a":
+    case "30001b":
+      return { label: "Toon", icon: "🐷" };
+    case "37001a":
+    case "37001b":
+      return { label: "Càrrega", icon: "🃏" };
+    case "64001a":
+    case "64001b":
+      return { label: "Chi", icon: "🐉" };
+    default:
+      return null;
+  }
+}
+
+export interface IdentityActiveAbility {
+  id: string;
+  label: string;
+  tooltip: string;
+  limit: "round" | "phase" | "none";
+  requiresExhaust?: boolean;
+  tone?: "sky" | "amber" | "emerald" | "rose" | "purple";
+}
+
+/**
+ * Catalog of all active Hero & Alter-Ego identity abilities (Groups 2 & 3)
+ * rendered as interactive comic buttons on the player's identity panel.
+ */
+export function getIdentityActiveAbilities(card?: CardData): IdentityActiveAbility[] {
+  if (!card || !["hero", "alter_ego"].includes(card.type_code)) return [];
+  const code = card.code;
+  const list: IdentityActiveAbility[] = [];
+
+  switch (code) {
+    // --- GROUP 2A: PEEK TOP ---
+    case "04031b": // Jessica Drew (Spider-Woman AE)
+      list.push({
+        id: "jessica_drew_peek",
+        label: "👁️ Mirar Top Maço",
+        tooltip: "Acció (1/ronda): Mira la carta superior de qualsevol maço.",
+        limit: "round",
+        tone: "sky",
+      });
+      break;
+    case "01029b": // Tony Stark (Iron Man AE)
+      list.push({
+        id: "tony_stark_futurist",
+        label: "🔍 Futurista (3→1)",
+        tooltip: "Acció (1/ronda): Mira les 3 superiors del teu maço; afegeix-ne 1 a la mà i descarta la resta.",
+        limit: "round",
+        tone: "sky",
+      });
+      break;
+    case "18001b": // Gamora AE
+      list.push({
+        id: "gamora_ae_peek",
+        label: "👁️ Mirar Top (Atac/Int)",
+        tooltip: "Acció (1/ronda): Mira la carta superior del teu maço. Si és un esdeveniment d'Atac o Intervenció, roba-la.",
+        limit: "round",
+        tone: "sky",
+      });
+      break;
+    case "37001b": // Remy LeBeau (Gambit AE)
+      list.push({
+        id: "gambit_ae_thief",
+        label: "🃏 Lladre (Top 2 Encontres)",
+        tooltip: "Acció (intervenció): Esgota → mira les 2 superiors del maço d'encontres, descarta'n 1 i treu tanta amenaça com icones d'impuls.",
+        limit: "none",
+        requiresExhaust: true,
+        tone: "purple",
+      });
+      break;
+
+    // --- GROUP 2B: SEARCH DECK / DISCARD ---
+    case "04001b": // Clint Barton (Hawkeye AE)
+      list.push({
+        id: "clint_search_bow",
+        label: "🏹 Cercar Arc (1 rec)",
+        tooltip: "Acció (1/fase): Gasta 1 recurs → cerca Hawkeye's Bow al maço/descart i afegeix-lo a la mà.",
+        limit: "phase",
+        tone: "amber",
+      });
+      break;
+    case "06001b": // Odinson (Thor AE)
+      list.push({
+        id: "odinson_search_mjolnir",
+        label: "🔨 Cercar Mjolnir",
+        tooltip: "Acció (1/ronda): Cerca Mjolnir al maço o descart i afegeix-lo a la mà.",
+        limit: "round",
+        tone: "amber",
+      });
+      break;
+    case "28001b": // Sam Alexander (Nova AE)
+      list.push({
+        id: "sam_search_helmet",
+        label: "🪖 Cercar Casc (1 rec)",
+        tooltip: "Acció: Gasta 1 recurs → cerca Supernova Helmet (a la mà, o en joc si pagat amb comodí).",
+        limit: "none",
+        tone: "amber",
+      });
+      break;
+    case "33001b": // Scott Summers (Cyclops AE)
+      list.push({
+        id: "scott_search_tactic",
+        label: "📋 Cercar Tàctica",
+        tooltip: "Acció (1/ronda): Cerca una millora Tàctica al teu maço i afegeix-la a la mà.",
+        limit: "round",
+        tone: "sky",
+      });
+      break;
+    case "44001b": // Wade Wilson (Deadpool AE)
+      list.push({
+        id: "wade_search_event",
+        label: "🌮 Cercar Esdeveniment (Desc 1)",
+        tooltip: "Acció (1/ronda): Descarta 1 carta de la mà → cerca un esdeveniment de Deadpool al maço.",
+        limit: "round",
+        tone: "rose",
+      });
+      break;
+    case "47001b": // Jubilation Lee (Jubilee AE)
+      list.push({
+        id: "jubilee_search_shopping",
+        label: "🛍️ Cercar Shopping Spree",
+        tooltip: "Acció (1/fase): Cerca Shopping Spree al maço i posa'l en joc.",
+        limit: "phase",
+        tone: "purple",
+      });
+      break;
+    case "48001a": // Nightcrawler Hero
+      list.push({
+        id: "nightcrawler_return_bamf",
+        label: "💨 Recuperar Bamf! (1 rec)",
+        tooltip: "Acció (1/fase): Gasta 1 recurs → retorna Bamf! del descart a la mà.",
+        limit: "phase",
+        tone: "purple",
+      });
+      break;
+    case "48001b": // Kurt Wagner AE
+      list.push({
+        id: "kurt_search_bamf",
+        label: "💨 Cercar Bamf!",
+        tooltip: "Acció (1/ronda): Cerca Bamf! al maço i afegeix-lo a la mà.",
+        limit: "round",
+        tone: "purple",
+      });
+      break;
+    case "50001b": // Maria Hill AE
+      list.push({
+        id: "maria_hill_search_shield",
+        label: "🔍 Cercar Suport SHIELD",
+        tooltip: "Acció: Esgota Maria Hill → cerca un suport S.H.I.E.L.D. al maço i afegeix-lo a la mà.",
+        limit: "none",
+        requiresExhaust: true,
+        tone: "sky",
+      });
+      break;
+    case "51001b": // Shuri AE
+      list.push({
+        id: "shuri_search_upgrade",
+        label: "🔬 Cercar Millora (-2 cost)",
+        tooltip: "Acció (1/ronda): Esgota Shuri → cerca una millora Black Panther o Tech al maço (cost -2).",
+        limit: "round",
+        requiresExhaust: true,
+        tone: "purple",
+      });
+      break;
+    case "53001b": // Sam Wilson (Falcon AE)
+      list.push({
+        id: "sam_wilson_search_bird",
+        label: "🦅 Cercar Ocell (Desc 1)",
+        tooltip: "Acció (1/ronda): Descarta 1 carta de la mà → cerca una carta Bird al maço/descart.",
+        limit: "round",
+        tone: "sky",
+      });
+      break;
+    case "54001b": // Bucky Barnes (Winter Soldier AE)
+      list.push({
+        id: "bucky_search_arm",
+        label: "🦾 Cercar Braç (1 rec)",
+        tooltip: "Acció: Gasta 1 recurs → cerca Cybernetic Arm al maço/descart i posa'l en joc.",
+        limit: "none",
+        tone: "amber",
+      });
+      break;
+    case "56001b": // Greer Nelson (Tigra AE)
+      list.push({
+        id: "tigra_search_hunted",
+        label: "🐯 Cercar Hunted",
+        tooltip: "Acció (1/ronda): Cerca Hunted al maço/descart i afegeix-lo a la mà.",
+        limit: "round",
+        tone: "amber",
+      });
+      break;
+    case "56029b": // Teddy Altman (Hulkling AE)
+      list.push({
+        id: "hulkling_search_shapeshift",
+        label: "🟢 Cercar Shapeshift",
+        tooltip: "Acció (1/ronda): Cerca una millora Shapeshift al maço/descart i afegeix-la a la mà.",
+        limit: "round",
+        tone: "emerald",
+      });
+      break;
+    case "62001b": // Luke Cage AE
+      list.push({
+        id: "luke_search_burstein",
+        label: "💪 Cercar Burstein Process",
+        tooltip: "Acció (1/fase): Cerca Burstein Process al maço/descart i afegeix-lo a la mà.",
+        limit: "phase",
+        tone: "amber",
+      });
+      break;
+    case "64001b": // Danny Rand (Iron Fist AE)
+      list.push({
+        id: "danny_search_technique",
+        label: "🐉 Cercar Tècnica → En joc",
+        tooltip: "Acció (1/fase): Cerca una carta Technique al maço/descart i posa-la en joc.",
+        limit: "phase",
+        tone: "emerald",
+      });
+      break;
+
+    // --- GROUP 2C: MILL UNTIL FIND ---
+    case "05001b": // Kamala Khan (Ms. Marvel AE)
+      list.push({
+        id: "kamala_teen_spirit",
+        label: "⚡ Buscar Ms. Marvel (Descart)",
+        tooltip: "Acció (1/ronda): Descarta cartes del maço fins trobar una carta de Ms. Marvel i afegeix-la a la mà.",
+        limit: "round",
+        tone: "amber",
+      });
+      break;
+    case "49001a": // Magneto Hero
+      list.push({
+        id: "magneto_magnetic_pull",
+        label: "🧲 Atracció Magnètica",
+        tooltip: "Acció (1/ronda): Descarta cartes del maço fins trobar una carta Magnetic i afegeix-la a la mà.",
+        limit: "round",
+        tone: "purple",
+      });
+      break;
+
+    // --- GROUP 2D: RECYCLE DISCARD ---
+    case "13001b": // Nadia Van Dyne (Wasp AE)
+      list.push({
+        id: "nadia_recycle_mental",
+        label: "🧠 Reciclar fins 2 [mental]",
+        tooltip: "Acció (1/ronda): Barreja fins a 2 cartes amb recurs mental del descart al maço.",
+        limit: "round",
+        tone: "sky",
+      });
+      break;
+    case "23001b": // James Rhodes (War Machine AE)
+      list.push({
+        id: "rhodes_recycle_wm",
+        label: "🔄 Reciclar War Machine",
+        tooltip: "Acció (1/fase): Barreja 1 carta de War Machine del descart al maço.",
+        limit: "phase",
+        tone: "sky",
+      });
+      break;
+    case "27001b": // Gwen Stacy (Ghost-Spider AE)
+      list.push({
+        id: "gwen_ticket_or_george",
+        label: "🕸️ Ticket / George Stacy",
+        tooltip: "Acció (1/ronda): Barreja Ticket to the Multiverse del descart al maço O prepara George Stacy.",
+        limit: "round",
+        tone: "purple",
+      });
+      break;
+    case "41001b": // Betsy Braddock (Psylocke AE)
+      list.push({
+        id: "betsy_recycle_psionic",
+        label: "🔮 Reciclar Psíquic",
+        tooltip: "Acció: Esgota 1 millora Psi-Energy → barreja 1 carta Psionic del descart al maço.",
+        limit: "none",
+        tone: "purple",
+      });
+      break;
+    case "43001b": // Laura Kinney (X-23 AE)
+      list.push({
+        id: "laura_recycle_draw",
+        label: "🐾 Reciclar Honey/Sisterly → +1",
+        tooltip: "Acció (1/ronda): Barreja Honey Badger o Sisterly Bond del descart al maço → roba 1 carta.",
+        limit: "round",
+        tone: "amber",
+      });
+      break;
+
+    // --- GROUP 2E: HAND CYCLE / SWAP / DRAW ---
+    case "10001b": // Bruce Banner (Hulk AE)
+      list.push({
+        id: "bruce_research",
+        label: "🧪 Roba 1, Descarta 1",
+        tooltip: "Acció (1/ronda): Roba 1 carta i després descarta 1 carta de la mà.",
+        limit: "round",
+        tone: "emerald",
+      });
+      break;
+    case "14001b": // Pietro Maximoff (Quicksilver AE)
+    case "15001b": // Wanda Maximoff (Scarlet Witch AE)
+      list.push({
+        id: "maximoff_siblings",
+        label: "👯 Germans (Desc 2 → Roba 2/3)",
+        tooltip: "Acció (1/ronda): Descarta 2 cartes de la mà → roba 2 (o 3 si l'altre germà és en joc).",
+        limit: "round",
+        tone: "sky",
+      });
+      break;
+    case "16029b": // Rocket Raccoon AE
+      list.push({
+        id: "rocket_tinkering",
+        label: "🔧 Descartar Tech → +2 Cartes",
+        tooltip: "Acció (1/ronda): Descarta 1 millora Tech que controlis → roba 2 cartes.",
+        limit: "round",
+        tone: "amber",
+      });
+      break;
+    case "17001b": // Peter Quill (Star-Lord AE)
+    case "40037a": // Domino Hero
+      list.push({
+        id: "swap_hand_deck_top",
+        label: "🔀 Intercanviar Mà ↔ Top Maço",
+        tooltip: "Acció (1/ronda): Tria 1 carta de la mà i intercanvia-la amb la superior del maço.",
+        limit: "round",
+        tone: "sky",
+      });
+      break;
+    case "40037b": // Neena Thurman (Domino AE)
+      list.push({
+        id: "swap_hand_discard_top",
+        label: "🔀 Intercanviar Mà ↔ Top Descart",
+        tooltip: "Acció (1/ronda): Tria 1 carta de la mà i intercanvia-la amb la superior del descart.",
+        limit: "round",
+        tone: "sky",
+      });
+      break;
+    case "31002a": // Peni Parker (SP//dr AE)
+      list.push({
+        id: "peni_maintenance",
+        label: "🤖 Esgotar SP//dr Suit → +2",
+        tooltip: "Acció: Esgota SP//dr Suit → roba 2 cartes.",
+        limit: "none",
+        tone: "sky",
+      });
+      break;
+    case "52001b": // Cindy Moon (Silk AE)
+      list.push({
+        id: "silk_discard_tucked",
+        label: "🕷️ Descartar Sota Seda → +2",
+        tooltip: "Acció (1/ronda): Descarta 1 carta ficada sota Seda → roba 2 cartes.",
+        limit: "round",
+        tone: "purple",
+      });
+      break;
+
+    // --- GROUP 3: ACTIVE COMBAT, HEAL, READY, COUNTERS, FORMS ---
+    case "01010a": // Captain Marvel Hero
+      list.push({
+        id: "cap_marvel_rechannel",
+        label: "⚡ Rechannel (⚡→+1 PV +1 Carta)",
+        tooltip: "Acció (1/ronda): Gasta 1 recurs d'Energia i cura 1 dany → roba 1 carta.",
+        limit: "round",
+        tone: "amber",
+      });
+      break;
+    case "03001a": // Captain America Hero
+      list.push({
+        id: "cap_america_ready",
+        label: "🛡️ Preparar (Desc 1)",
+        tooltip: "Acció (1/ronda): Descarta 1 carta de la mà → prepara Capitán América.",
+        limit: "round",
+        tone: "sky",
+      });
+      break;
+    case "04001a": // Hawkeye Hero
+      list.push({
+        id: "hawkeye_quick_draw",
+        label: "🏹 Preparar Arc",
+        tooltip: "Acció: Esgota Ojo de Halcón → prepara Hawkeye's Bow.",
+        limit: "none",
+        requiresExhaust: true,
+        tone: "purple",
+      });
+      break;
+    case "16001b": // Groot AE
+      list.push({
+        id: "groot_growth_spurt",
+        label: "🌱 +2 Creixement (màx 10)",
+        tooltip: "Acció (1/ronda): Posa 2 comptadors de creixement a Groot (màxim 10).",
+        limit: "round",
+        tone: "emerald",
+      });
+      break;
+    case "21031a": // Adam Warlock Hero
+      list.push({
+        id: "adam_battle_mage",
+        label: "✨ Mag de Batalla (Desc 1)",
+        tooltip: "Acció (1/fase): Descarta 1 carta → efecte segons el seu aspecte (Agressivitat/Justícia/Protecció/Lideratge).",
+        limit: "phase",
+        tone: "amber",
+      });
+      break;
+    case "21031b": // Adam Warlock AE
+      list.push({
+        id: "adam_clear_status",
+        label: "✨ Netejar Estat (Desc 1)",
+        tooltip: "Acció: Descarta 1 carta de la mà → retira una carta d'estat d'Adam Warlock.",
+        limit: "none",
+        tone: "emerald",
+      });
+      break;
+    case "25001a": // Valkyrie Hero
+      list.push({
+        id: "valkyrie_play_deathglow",
+        label: "⚔️ Jugar Death-Glow",
+        tooltip: "Acció: Posa en joc Death-Glow des de la zona apartada.",
+        limit: "none",
+        tone: "rose",
+      });
+      break;
+    case "25001b": // Brunilda AE
+      list.push({
+        id: "valkyrie_set_aside_deathglow",
+        label: "↩️ Apartar Death-Glow",
+        tooltip: "Acció: Desvincula Death-Glow i aparta'l fora de joc.",
+        limit: "none",
+        tone: "sky",
+      });
+      break;
+    case "26001a": // Vision Hero
+      list.push({
+        id: "vision_flip_mass",
+        label: "🔄 Canviar Forma de Massa",
+        tooltip: "Acció (1/ronda): Gira la millora de forma de massa (Intangible ↔ Dense).",
+        limit: "round",
+        tone: "purple",
+      });
+      break;
+    case "27030a": // Miles Morales Hero
+      list.push(
+        {
+          id: "miles_venom_blast",
+          label: "⚡ Venom Blast (2 dany + Atordir)",
+          tooltip: "Especial: Fes 2 de dany a un enemic i atordeix-lo.",
+          limit: "none",
+          tone: "amber",
+        },
+        {
+          id: "miles_camouflage",
+          label: "👻 Camuflatge (Dur + Confondre)",
+          tooltip: "Especial: Guanya Dur i confon un enemic.",
+          limit: "none",
+          tone: "purple",
+        }
+      );
+      break;
+    case "29001a": // Ironheart v1
+      list.push({
+        id: "ironheart_level_up_2",
+        label: "🚀 Level Up v2 (-6 Progrés)",
+        tooltip: "Acció: Treu 6 comptadors de progrés → prepara Ironheart i passa a Versió 2.",
+        limit: "none",
+        tone: "amber",
+      });
+      break;
+    case "29002a": // Ironheart v2
+      list.push({
+        id: "ironheart_level_up_3",
+        label: "🚀 Level Up v3 (-6 Progrés)",
+        tooltip: "Acció: Treu 6 comptadors de progrés → prepara, guanya Dur i passa a Versió 3.",
+        limit: "none",
+        tone: "amber",
+      });
+      break;
+    case "29003a": // Ironheart v3
+      list.push({
+        id: "ironheart_v3_blast",
+        label: "💥 Làser (-1 Progrés → 2 dany)",
+        tooltip: "Acció: Treu 1 comptador de progrés → fes 2 de dany a un enemic.",
+        limit: "none",
+        tone: "rose",
+      });
+      break;
+    case "29001b": // Riri v1
+    case "29002b": // Riri v2
+    case "29003b": // Riri v3
+      list.push({
+        id: "riri_progress",
+        label: "⚙️ +1 Progrés",
+        tooltip: "Acció (1/ronda): Gasta el recurs indicat → posa 1 comptador de progrés.",
+        limit: "round",
+        tone: "sky",
+      });
+      break;
+    case "32030b": // Kitty Pryde AE
+      list.push({
+        id: "kitty_flip_phase",
+        label: "🔄 Canviar Fase (Solid↔Phased)",
+        tooltip: "Acció (1/ronda): Gira la millora de forma de massa.",
+        limit: "round",
+        tone: "purple",
+      });
+      break;
+    case "33001a": // Cyclops Hero
+      list.push({
+        id: "cyclops_optic_blast",
+        label: "🔴 Raig Òptic (1 rec → 3 dany)",
+        tooltip: "Acció d'atac (1/ronda): Gasta 1 recurs → 3 de dany a un enemic amb una millora vinculada.",
+        limit: "round",
+        tone: "rose",
+      });
+      break;
+    case "37001a": // Gambit Hero
+      list.push({
+        id: "gambit_charge",
+        label: "🃏 +1 Càrrega",
+        tooltip: "Acció (1/ronda): Posa 1 comptador de càrrega a Gambito.",
+        limit: "round",
+        tone: "purple",
+      });
+      break;
+    case "38001a": // Rogue Hero
+      list.push({
+        id: "rogue_skin_contact",
+        label: "🧤 Vincular Touched",
+        tooltip: "Acció (1/ronda): Posa Touched en joc vinculat a un personatge.",
+        limit: "round",
+        tone: "emerald",
+      });
+      break;
+    case "42001b": // Warren Worthington III (Angel AE)
+      list.push({
+        id: "angel_regrowth",
+        label: "💚 +1 PV (Regrowth)",
+        tooltip: "Acció (1/ronda): Cura 1 punt de dany a Warren Worthington III.",
+        limit: "round",
+        tone: "emerald",
+      });
+      break;
+    case "50001a": // Maria Hill Hero
+      list.push({
+        id: "maria_hill_reassignment",
+        label: "📦 Moure Comptador SHIELD",
+        tooltip: "Acció (1/ronda): Mou 1 comptador d'un suport S.H.I.E.L.D. a un altre.",
+        limit: "round",
+        tone: "sky",
+      });
+      break;
+    case "50034b": // Nick Fury AE
+      list.push({
+        id: "nick_fury_stealth",
+        label: "🕵️ Vestit Stealth",
+        tooltip: "Acció: Canvia la millora de vestit a forma Stealth.",
+        limit: "none",
+        tone: "purple",
+      });
+      break;
+    case "61001b": // Jessica Jones AE
+      list.push({
+        id: "jessica_jones_incognito",
+        label: "🕵️ Mode Incògnit (Girar a Heroi)",
+        tooltip: "Acció: Canvia a forma d'Heroi (no pots tornar a Alter-Ego aquesta fase).",
+        limit: "none",
+        tone: "purple",
+      });
+      break;
+  }
+
+  return list;
 }

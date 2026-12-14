@@ -137,7 +137,14 @@ export interface PlayerState {
   areaLabel?: string; // Epic / Kang split area label ("Àrea A", "Àrea B"...)
   flippedThisRound: boolean;
   identityAbilityUsedThisRound?: boolean; // e.g., Peter Parker (+1 mental), Venom (+1 wild), Steve Rogers (-1 ally)
+  identityPhaseFlags?: Record<string, boolean>; // once-per-phase identity triggers (Thor, Gamora, X-23, Cable, etc.)
   basicReadyUsedThisPhase?: boolean; // e.g., Quicksilver (ready once per phase after basic power)
+  identityCounters?: number; // Groot growth, Drax vengeance, War Machine ammo, Ironheart progress, Spider-Ham toon, Gambit charge, Iron Fist chi
+  identityCounterLabel?: string;
+  roundAspectBonuses?: string[]; // Spider-Woman: unique aspects played this round (+1 THW/ATK/DEF each)
+  roundHeroStatBonus?: number; // Adam Warlock Leadership (+1 THW/ATK/DEF until end of round)
+  tuckedCards?: CardInstance[]; // Silk, Echo tucked cards under identity
+  setAsideCards?: CardInstance[]; // Valkyrie Death-Glow, Rogue Touched, Iceman Frostbite x6
   nextCardCostDiscount?: number; // pending cost discount from Helicarrier, Deft Focus, Steve Rogers, etc.
   nemesisTriggered?: boolean;
   identityExhausted: boolean;
@@ -253,6 +260,8 @@ export interface GamePromptOption {
     | "exhaust_and_draw"
     | "exhaust_and_thwart_1"
     | "grant_discount"
+    | "return_event_to_hand"
+    | "flip_psi_energy"
     | "info_only";
   source?: "hand" | "playArea" | "identity";
   cost?: number;
@@ -326,6 +335,42 @@ export interface PendingFriendlyTargetState {
   playCardUid?: string;
 }
 
+export interface PendingIdentityModalState {
+  id: string;
+  playerId: string;
+  cardCode: string;
+  cardName: string;
+  title: string;
+  subtitle: string;
+  mode:
+    | "peek_choose_deck"
+    | "peek_view"
+    | "peek_pick_one"
+    | "peek_encounter_thwart"
+    | "search_zone"
+    | "discard_hand_for_effect"
+    | "select_play_card"
+    | "choose_option";
+  sourceZone?: "deck" | "discard" | "deck_and_discard" | "hand" | "playArea" | "encounterDeck";
+  targetPlayerId?: string;
+  cardUids?: string[];
+  minSelect?: number;
+  maxSelect?: number;
+  destination?:
+    | "hand"
+    | "playArea"
+    | "deck_shuffle"
+    | "deck_top"
+    | "discard"
+    | "swap_deck_top"
+    | "swap_discard_top"
+    | "effect";
+  effectKey?: string;
+  spendResource?: "any" | "energy" | "mental" | "wild_bonus";
+  options?: { id: string; label: string; description?: string; disabled?: boolean }[];
+  extraNote?: string;
+}
+
 export interface GameState {
   roomId: string;
   status: "lobby" | "playing";
@@ -344,6 +389,7 @@ export interface GameState {
   pendingActivation?: VillainActivationState | null;
   pendingEventTarget?: PendingEventTargetState | null;
   pendingFriendlyTarget?: PendingFriendlyTargetState | null;
+  pendingIdentityModal?: PendingIdentityModalState | null;
   lastRevealedEncounter?: RevealedEncounterAlert | null;
   pendingPrompt?: GamePromptAlert | null;
   pendingHandTrim?: string[];
