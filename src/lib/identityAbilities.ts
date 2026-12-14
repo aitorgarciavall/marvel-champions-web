@@ -12,7 +12,9 @@ import {
 import {
   CardCatalogIndex,
   getCardResources,
+  getCardStatModifiers,
   getIdentityCounterMeta,
+  getUsesCount,
 } from "./cards";
 
 function uid(prefix: string): string {
@@ -525,7 +527,32 @@ export function triggerIdentityActiveAbility(
       };
     }
 
-    // Open interactive search modal!
+    // Open interactive search modal with explicit deck/discard origin badges!
+    const originMap: Record<string, "deck" | "discard"> = {};
+    let dCount = 0;
+    let discCount = 0;
+    const deckSet = new Set(player.deck.map((c) => c.uid));
+    for (const c of eligible) {
+      if (deckSet.has(c.uid)) {
+        originMap[c.uid] = "deck";
+        dCount++;
+      } else {
+        originMap[c.uid] = "discard";
+        discCount++;
+      }
+    }
+    const originParts: string[] = [];
+    if (opts.sourceZone === "deck" || opts.sourceZone === "deck_and_discard") originParts.push(`📦 Maço (${dCount})`);
+    if (opts.sourceZone === "discard" || opts.sourceZone === "deck_and_discard") originParts.push(`🗑️ Descart (${discCount})`);
+    const destText =
+      opts.destination === "playArea"
+        ? "⚔️ En joc"
+        : opts.destination === "hand"
+        ? "✋ A la mà"
+        : opts.destination === "deck_top"
+        ? "⬆️ Top del maço"
+        : "🔄 Barrejar al maço";
+
     const modal: PendingIdentityModalState = {
       id: uid("idm"),
       playerId,
@@ -536,6 +563,8 @@ export function triggerIdentityActiveAbility(
       mode: "search_zone",
       sourceZone: opts.sourceZone,
       cardUids: eligible.map((c) => c.uid),
+      cardOriginByUid: originMap,
+      sourceSummary: `Origen: ${originParts.join(" + ")} · Destí: ${destText}`,
       minSelect: 1,
       maxSelect: opts.maxSelect ?? 1,
       destination: opts.destination,
@@ -1744,7 +1773,13 @@ export function resolveIdentityModal(
   const idCard = catalog.byCode.get(modal.cardCode);
   const selectedUids = payload.selectedUids ?? [];
 
-  const clearModal: GameState = { ...state, pendingIdentityModal: null, updatedAt: now };
+  const [nextQueued, ...restQueued] = state.queuedIdentityModals ?? [];
+  const clearModal: GameState = {
+    ...state,
+    pendingIdentityModal: nextQueued ?? null,
+    queuedIdentityModals: restQueued.length > 0 ? restQueued : undefined,
+    updatedAt: now,
+  };
 
   // 1. PEEK VIEW -> simply close modal
   if (modal.mode === "peek_view") {
@@ -1860,9 +1895,80 @@ export function resolveIdentityModal(
     return nextState;
   }
 
-  // 5. SEARCH ZONE (deck / discard / deck_and_discard)
+  // 5. SEARCH ZONE (deck / discard / deck_and_discard / catalog / encounterDeck)
   if (modal.mode === "search_zone") {
     const pickedSet = new Set(selectedUids);
+
+    // 5A. Set-aside catalog pick (e.g. Specialized Training 43021)
+    if (modal.sourceZone === "catalog") {
+      const pickedCode = selectedUids[0];
+      const ci = pickedCode ? catalog.byCode.get(pickedCode) : undefined;
+      if (!ci) return clearModal;
+      const uses = getUsesCount(ci);
+      const hpBonus = getCardStatModifiers(ci).maxHp;
+      const newCard = makeInst(ci.code, { ownerId: player.id, counters: uses });
+      return {
+        ...clearModal,
+        players: state.players.map((p) =>
+          p.id === player.id
+            ? {
+                ...p,
+                hp: p.hp + hpBonus,
+                maxHp: p.maxHp + hpBonus,
+                playArea: [...p.playArea, newCard],
+              }
+            : p
+        ),
+        log: pushLog(
+          state.log,
+          player.name,
+          `usa "${modal.cardName}" → posa "${ci.name}" EN JOC des de fora de joc!`
+        ),
+      };
+    }
+
+    // 5B. Encounter deck search (e.g. Going Undercover -> victoryDisplay, Get the Scoop -> tuck under Silk)
+    if (modal.sourceZone === "encounterDeck" && state.villain) {
+      const pickedEnc = state.villain.encounterDeck.find((c) => pickedSet.has(c.uid));
+      if (!pickedEnc) return clearModal;
+      const ei = catalog.byCode.get(pickedEnc.code);
+      if (modal.effectKey === "pss_going_undercover") {
+        return {
+          ...clearModal,
+          villain: {
+            ...state.villain,
+            encounterDeck: state.villain.encounterDeck.filter((c) => c.uid !== pickedEnc.uid),
+            victoryDisplay: [...(state.villain.victoryDisplay ?? []), { ...pickedEnc, faceDown: false }],
+          },
+          log: pushLog(
+            state.log,
+            player.name,
+            `usa "${modal.cardName}" → envia "${ei?.name ?? pickedEnc.code}" a la Zona de Victòria!`
+          ),
+        };
+      }
+      if (modal.effectKey === "pss_get_the_scoop") {
+        return {
+          ...clearModal,
+          villain: {
+            ...state.villain,
+            encounterDeck: state.villain.encounterDeck.filter((c) => c.uid !== pickedEnc.uid),
+          },
+          players: state.players.map((p) =>
+            p.id === player.id
+              ? { ...p, tuckedCards: [...(p.tuckedCards ?? []), { ...pickedEnc, faceDown: false }] }
+              : p
+          ),
+          log: pushLog(
+            state.log,
+            player.name,
+            `usa "${modal.cardName}" → fica "${ei?.name ?? pickedEnc.code}" sota Seda!`
+          ),
+        };
+      }
+    }
+
+    const deckUidSet = new Set(player.deck.map((c) => c.uid));
     const allSource =
       modal.sourceZone === "deck"
         ? player.deck
@@ -1880,14 +1986,32 @@ export function resolveIdentityModal(
       let nextHand = [...p.hand];
       let nextPlay = [...p.playArea];
       let nextDiscount = p.nextCardCostDiscount ?? 0;
+      let nextHp = p.hp;
+      let nextMaxHp = p.maxHp;
 
       if (modal.destination === "hand") {
         nextHand = [...nextHand, ...picked.map((c) => ({ ...c, faceDown: false }))];
-        if (modal.effectKey === "shuri_search_upgrade") {
+        if (modal.effectKey === "shuri_search_upgrade" || modal.effectKey === "pss_evaluate_threat") {
           nextDiscount += 2;
+        } else if (modal.effectKey === "pss_defend_our_city") {
+          nextDiscount += 1;
         }
       } else if (modal.destination === "playArea") {
-        nextPlay = [...nextPlay, ...picked.map((c) => ({ ...c, faceDown: false, exhausted: false }))];
+        for (const c of picked) {
+          const ci = catalog.byCode.get(c.code);
+          const uses = getUsesCount(ci);
+          const hpBonus = getCardStatModifiers(ci).maxHp;
+          nextHp += hpBonus;
+          nextMaxHp += hpBonus;
+          nextPlay.push({
+            ...c,
+            faceDown: false,
+            exhausted: false,
+            damage: 0,
+            counters: uses > 0 ? uses : c.counters,
+            status: { stunned: false, confused: false, tough: false },
+          });
+        }
       } else if (modal.destination === "deck_shuffle") {
         nextDeck = [...nextDeck, ...picked.map((c) => ({ ...c, faceDown: false }))];
       } else if (modal.destination === "deck_top") {
@@ -1900,6 +2024,8 @@ export function resolveIdentityModal(
 
       return {
         ...p,
+        hp: nextHp,
+        maxHp: nextMaxHp,
         deck: nextDeck,
         discard: nextDiscard,
         hand: nextHand,
@@ -1910,7 +2036,13 @@ export function resolveIdentityModal(
 
     let nextLog = state.log;
     let nextVillain = state.villain;
-    const names = picked.map((c) => catalog.byCode.get(c.code)?.name ?? c.code).join(", ");
+    const names = picked
+      .map((c) => {
+        const nm = catalog.byCode.get(c.code)?.name ?? c.code;
+        const fromLbl = deckUidSet.has(c.uid) ? "del maço" : "del descart";
+        return `"${nm}" (${fromLbl})`;
+      })
+      .join(", ");
 
     // Laura Kinney AE: draw 1 card after shuffling Honey Badger / Sisterly Bond!
     if (modal.effectKey === "laura_recycle_draw") {
@@ -1932,15 +2064,17 @@ export function resolveIdentityModal(
         player.name,
         `usa "${modal.cardName}" → ${names} (${
           modal.destination === "hand"
-            ? modal.effectKey === "shuri_search_upgrade"
+            ? modal.effectKey === "shuri_search_upgrade" || modal.effectKey === "pss_evaluate_threat"
               ? "a la mà amb -2 descompte!"
+              : modal.effectKey === "pss_defend_our_city"
+              ? "a la mà amb -1 descompte!"
               : "a la mà"
             : modal.destination === "playArea"
-            ? "en joc"
+            ? "EN JOC!"
             : modal.destination === "deck_top"
             ? "al top del maço"
             : "barrejades al maço"
-        })${modal.effectKey === "laura_recycle_draw" ? " + roba 1 carta!" : "."}`
+        })${modal.effectKey === "laura_recycle_draw" ? " + roba 1 carta!" : ""}`
       ),
     };
   }

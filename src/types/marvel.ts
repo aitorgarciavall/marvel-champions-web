@@ -362,9 +362,12 @@ export interface PendingIdentityModalState {
     | "discard_hand_for_effect"
     | "select_play_card"
     | "choose_option";
-  sourceZone?: "deck" | "discard" | "deck_and_discard" | "hand" | "playArea" | "encounterDeck";
+  sourceZone?: "deck" | "discard" | "deck_and_discard" | "hand" | "playArea" | "encounterDeck" | "catalog";
   targetPlayerId?: string;
   cardUids?: string[];
+  catalogCodes?: string[]; // for set-aside catalog picks (e.g. Specialized Training)
+  cardOriginByUid?: Record<string, "deck" | "discard" | "setAside" | "encounterDeck" | "hand" | "playArea">;
+  sourceSummary?: string; // e.g., "Origen: Maço (2) + Descart (1) → En joc"
   minSelect?: number;
   maxSelect?: number;
   destination?:
@@ -401,6 +404,7 @@ export interface GameState {
   pendingEventTarget?: PendingEventTargetState | null;
   pendingFriendlyTarget?: PendingFriendlyTargetState | null;
   pendingIdentityModal?: PendingIdentityModalState | null;
+  queuedIdentityModals?: PendingIdentityModalState[];
   lastRevealedEncounter?: RevealedEncounterAlert | null;
   pendingPrompt?: GamePromptAlert | null;
   pendingHandTrim?: string[];

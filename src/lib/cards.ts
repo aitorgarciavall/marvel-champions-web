@@ -1299,6 +1299,11 @@ export function getVictoryPoints(card?: CardData): number {
   return m ? parseInt(m[1], 10) : 0;
 }
 
+export function hasVictoryKeyword(card?: CardData): boolean {
+  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  return /\b(?:Victory|Victoria)\s+\d+\./i.test(txt);
+}
+
 export function isPermanentCard(card?: CardData): boolean {
   if (!card) return false;
   if (card.permanent) return true;

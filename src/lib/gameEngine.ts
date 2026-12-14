@@ -68,6 +68,7 @@ import {
   hasSteadyKeyword,
   hasSurgeKeyword,
   hasToughnessKeyword,
+  hasVictoryKeyword,
   hasVillainousKeyword,
   hasWhenDefeatedEffect,
   hasWhenRevealedEffect,
@@ -106,6 +107,7 @@ import {
   triggerUpgradeActiveAction,
   tryInterceptEnemyAttackWithUpgrade,
 } from "@/lib/upgradeAbilities";
+import { applySideSchemeWhenDefeated } from "@/lib/sideSchemeRewards";
 
 export function uid(prefix = "c"): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
@@ -1667,11 +1669,11 @@ function removeThreatFromTarget(
         ...state.villain,
         sideSchemes: state.villain.sideSchemes.filter((ss) => ss.uid !== scheme.uid),
         victoryDisplay:
-          vp > 0
+          vp > 0 || hasVictoryKeyword(info)
             ? [...(state.villain.victoryDisplay ?? []), cleaned]
             : state.villain.victoryDisplay ?? [],
         encounterDiscard:
-          isPlayerScheme || vp > 0
+          isPlayerScheme || vp > 0 || hasVictoryKeyword(info)
             ? state.villain.encounterDiscard
             : [cleaned, ...state.villain.encounterDiscard],
       },
@@ -1679,7 +1681,11 @@ function removeThreatFromTarget(
         state.log,
         thwarterLabel,
         `retira ${amount} d'amenaça de "${sName}" → Pla secundari derrotat${
-          vp > 0 ? ` (🏆 +${vp} pts a la Zona de Victòria!)` : " i descartat"
+          vp > 0
+            ? ` (🏆 +${vp} pts a la Zona de Victòria!)`
+            : hasVictoryKeyword(info)
+            ? " (🏆 Zona de Victòria!)"
+            : " i descartat"
         }!${reminder}`
       ),
     };
@@ -1701,6 +1707,13 @@ function removeThreatFromTarget(
       scheme.uid,
       cleaned,
       catalog
+    );
+    nextStateAfterSs = applySideSchemeWhenDefeated(
+      nextStateAfterSs,
+      info,
+      actorP?.id,
+      catalog,
+      Array.from(catalog.byCode.values())
     );
     return nextStateAfterSs;
   }
@@ -6523,7 +6536,7 @@ export function applyGameAction(
         };
       }
 
-      // Auto-complete Side Scheme when threat reaches 0 (with B3. Victory Display!)
+      // Auto-complete Side Scheme when threat reaches 0 (with B3. Victory Display & When Defeated rewards!)
       if (
         action.zone === "sideSchemes" &&
         action.stat === "threat" &&
@@ -6534,17 +6547,18 @@ export function applyGameAction(
         const remaining = sourceArr.filter((c) => c.uid !== action.cardUid);
         const cleaned: CardInstance = { ...targetInst, threat: 0 };
         const vp = getVictoryPoints(info);
-        return {
+        const toVictory = vp > 0 || hasVictoryKeyword(info);
+        const isPlayerScheme = info?.type_code === "player_side_scheme";
+        const baseAfterSs: GameState = {
           ...state,
           villain: {
             ...state.villain,
             sideSchemes: remaining,
-            victoryDisplay:
-              vp > 0
-                ? [...(state.villain.victoryDisplay ?? []), cleaned]
-                : state.villain.victoryDisplay ?? [],
+            victoryDisplay: toVictory
+              ? [...(state.villain.victoryDisplay ?? []), cleaned]
+              : state.villain.victoryDisplay ?? [],
             encounterDiscard:
-              vp > 0
+              isPlayerScheme || toVictory
                 ? state.villain.encounterDiscard
                 : [cleaned, ...state.villain.encounterDiscard],
           },
@@ -6552,11 +6566,30 @@ export function applyGameAction(
             state.log,
             info?.name ?? "Pla Secundari",
             `ha arribat a 0 d'amenaça → Pla secundari derrotat${
-              vp > 0 ? ` (🏆 +${vp} pts a la Zona de Victòria!)` : " i descartat!"
+              vp > 0
+                ? ` (🏆 +${vp} pts a la Zona de Victòria!)`
+                : toVictory
+                ? " (🏆 Zona de Victòria!)"
+                : " i descartat!"
             }`
           ),
           updatedAt: now,
         };
+        const afterUp = applyUpgradeTriggersOnDefeat(
+          baseAfterSs,
+          action.playerId,
+          "side_scheme",
+          targetInst.uid,
+          cleaned,
+          catalog
+        );
+        return applySideSchemeWhenDefeated(
+          afterUp,
+          info,
+          action.playerId,
+          catalog,
+          allCards
+        );
       }
 
       const items = sourceArr.map((c) =>
@@ -8351,7 +8384,13 @@ export function applyGameAction(
     }
 
     case "CANCEL_IDENTITY_MODAL": {
-      return { ...state, pendingIdentityModal: null, updatedAt: now };
+      const [nextQueued, ...restQueued] = state.queuedIdentityModals ?? [];
+      return {
+        ...state,
+        pendingIdentityModal: nextQueued ?? null,
+        queuedIdentityModals: restQueued.length > 0 ? restQueued : undefined,
+        updatedAt: now,
+      };
     }
 
     case "ADJUST_IDENTITY_COUNTER": {
