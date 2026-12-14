@@ -83,6 +83,7 @@ import {
   getRetaliateValue,
   getSchemePreventionInfo,
   getStatusCount,
+  getUpgradeActiveActions,
   getUpgradeAttachmentTargetKind,
   getVictoryPoints,
   hasCrisisIcon,
@@ -104,6 +105,7 @@ import { PhaseReferenceBar } from "@/components/PhaseReferenceBar";
 import { CampaignLogModal } from "@/components/CampaignLogModal";
 import { IdentityAbilityModal } from "@/components/IdentityAbilityModal";
 import { isIdentityActiveAbilityDisabled } from "@/lib/identityAbilities";
+import { getAttachedAllyBonuses, isUpgradeActionDisabled } from "@/lib/upgradeAbilities";
 import {
   GuidedPracticeBar,
   type PracticeProgress,
@@ -2111,6 +2113,16 @@ export function GameTable({
                           🏷️ {(player.nextCardCostDiscount ?? 0) >= 50 ? "Cost 0" : `-${player.nextCardCostDiscount} Cost`}
                         </span>
                       )}
+                      {player.nextBasicAttackBonus && (
+                        <span
+                          className="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/70 text-[10px] font-black text-amber-100"
+                          title={`Millora activa (${player.nextBasicAttackBonus.label}) per al següent atac bàsic`}
+                        >
+                          ⚡ +{player.nextBasicAttackBonus.atk} ATC
+                          {player.nextBasicAttackBonus.overkill ? " +Brut" : ""}
+                          {player.nextBasicAttackBonus.piercing ? " +Pen" : ""}
+                        </span>
+                      )}
                       {!player.isAlterEgo && activeIdentityCode === "04031a" && (player.roundAspectBonuses?.length ?? 0) > 0 && (
                         <span
                           className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-400/70 text-[10px] font-black text-rose-100"
@@ -3217,6 +3229,8 @@ export function GameTable({
                             const cHeal = getCardHealAbility(info);
                             const cAoe = getPlayerAoeDamageInfo(info);
                             const cReady = getCardReadyHeroAbility(info);
+                            const cUpgradeActions = getUpgradeActiveActions(info);
+                            const allyAttBonus = isAlly ? getAttachedAllyBonuses(state, pc.uid, catalog) : null;
                             const attachTargetKind = getUpgradeAttachmentTargetKind(info);
                             const modBadges: string[] = [];
                             if (cMods.thwart) modBadges.push(`${cMods.thwart > 0 ? "+" : ""}${cMods.thwart} INT`);
@@ -3272,7 +3286,7 @@ export function GameTable({
                                       className="px-1.5 py-0.5 rounded bg-amber-500/25 hover:bg-amber-500/45 disabled:opacity-35 text-[9px] font-black text-amber-200 cursor-pointer"
                                       title="Intervenir al Pla Principal o Pla Secundari (aplica dany derivat)"
                                     >
-                                      INT {Math.max(0, (info?.thwart ?? 1) + eff.allyThwartBonus)}
+                                      INT {Math.max(0, (info?.thwart ?? 1) + eff.allyThwartBonus + (allyAttBonus?.thwart ?? 0))}
                                     </button>
                                     <button
                                       disabled={pc.exhausted}
@@ -3280,7 +3294,7 @@ export function GameTable({
                                       className="px-1.5 py-0.5 rounded bg-red-600/30 hover:bg-red-600/50 disabled:opacity-35 text-[9px] font-black text-red-200 cursor-pointer"
                                       title="Atacar el Vilà o un Sequaç (aplica dany derivat)"
                                     >
-                                      ATC {Math.max(0, (info?.attack ?? 1) + eff.allyAttackBonus)}
+                                      ATC {Math.max(0, (info?.attack ?? 1) + eff.allyAttackBonus + (allyAttBonus?.attack ?? 0))}
                                     </button>
                                   </div>
                                 )}
@@ -3319,6 +3333,12 @@ export function GameTable({
                                                 (s) => s.uid === pc.attachedToUid
                                               )?.code ?? ""
                                             )?.name ?? "Pla sec."
+                                          : pc.attachedToKind === "ally"
+                                          ? catalog.byCode.get(
+                                              players
+                                                .flatMap((pl) => pl.playArea)
+                                                .find((a) => a.uid === pc.attachedToUid)?.code ?? ""
+                                            )?.name ?? "Aliat"
                                           : catalog.byCode.get(
                                               allMinionsInPlay.find(
                                                 (m) => m.minion.uid === pc.attachedToUid
@@ -3399,14 +3419,73 @@ export function GameTable({
                                               </button>
                                             );
                                           })}
+                                        {attachTargetKind === "ally" &&
+                                          players
+                                            .flatMap((pl) =>
+                                              pl.playArea.filter(
+                                                (a) => catalog.byCode.get(a.code)?.type_code === "ally"
+                                              )
+                                            )
+                                            .map((al) => {
+                                              const alInfo = catalog.byCode.get(al.code);
+                                              return (
+                                                <button
+                                                  key={al.uid}
+                                                  onClick={() =>
+                                                    onDispatch({
+                                                      type: "ATTACH_PLAY_CARD",
+                                                      playerId: player.id,
+                                                      cardUid: pc.uid,
+                                                      targetKind: "ally",
+                                                      targetUid: al.uid,
+                                                    })
+                                                  }
+                                                  className="px-1.5 py-0.5 rounded bg-emerald-600/40 hover:bg-emerald-500/65 border border-emerald-300/60 text-[8px] font-black text-emerald-100 cursor-pointer truncate max-w-[115px]"
+                                                  title={`Vincular a l'aliat ${alInfo?.name ?? al.code}`}
+                                                >
+                                                  📎 {alInfo?.name ?? "Aliat"}
+                                                </button>
+                                              );
+                                            })}
                                       </>
                                     ) : null}
                                   </div>
                                 )}
 
-                                {/* Automatic 1-Click Resource / Cost / Draw / Heal / AoE / Ready Buttons */}
-                                {editable && (cRes || cCost || cDraw || cHeal || cAoe || cReady) && (
-                                  <div className="flex items-center justify-center gap-1 flex-wrap max-w-[116px]">
+                                {/* Automatic 1-Click Resource / Cost / Draw / Heal / AoE / Ready / Upgrade Action Buttons */}
+                                {editable && (cRes || cCost || cDraw || cHeal || cAoe || cReady || cUpgradeActions.length > 0) && (
+                                  <div className="flex items-center justify-center gap-1 flex-wrap max-w-[124px]">
+                                    {cUpgradeActions.map((ua) => {
+                                      const disabled = isUpgradeActionDisabled(player, pc, ua);
+                                      const cls =
+                                        ua.tone === "rose"
+                                          ? "bg-rose-500/30 hover:bg-rose-500/50 border-rose-400/70 text-rose-100"
+                                          : ua.tone === "amber"
+                                          ? "bg-amber-500/30 hover:bg-amber-500/50 border-amber-400/70 text-amber-100"
+                                          : ua.tone === "purple"
+                                          ? "bg-purple-500/30 hover:bg-purple-500/50 border-purple-400/70 text-purple-100"
+                                          : ua.tone === "emerald"
+                                          ? "bg-emerald-500/30 hover:bg-emerald-500/50 border-emerald-400/70 text-emerald-100"
+                                          : "bg-sky-500/30 hover:bg-sky-500/50 border-sky-400/70 text-sky-100";
+                                      return (
+                                        <button
+                                          key={ua.id}
+                                          disabled={disabled}
+                                          onClick={() =>
+                                            onDispatch({
+                                              type: "USE_UPGRADE_ACTION",
+                                              playerId: player.id,
+                                              cardUid: pc.uid,
+                                              actionId: ua.id,
+                                            })
+                                          }
+                                          title={ua.tooltip}
+                                          className={`px-1.5 py-0.5 rounded disabled:opacity-35 disabled:cursor-not-allowed border text-[8.5px] font-black cursor-pointer ${cls}`}
+                                        >
+                                          {ua.label}
+                                        </button>
+                                      );
+                                    })}
                                     {cRes && (() => {
                                       const iconMap = {
                                         energy: "⚡",

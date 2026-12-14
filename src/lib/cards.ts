@@ -1041,10 +1041,10 @@ export function getSchemePreventionInfo(
   };
 }
 
-/** E7: Detects player upgrades that attach to enemies, minions, side schemes or main scheme */
+/** E7 & M9: Detects player upgrades that attach to enemies, minions, side schemes, main scheme, or allies */
 export function getUpgradeAttachmentTargetKind(
   card?: CardData
-): "minion" | "enemy" | "sideScheme" | "mainScheme" | null {
+): "minion" | "enemy" | "sideScheme" | "mainScheme" | "ally" | null {
   if (!card || card.type_code !== "upgrade") return null;
   const en = stripHtmlKeepIcons(card.real_text || "");
   if (!en) return null;
@@ -1052,14 +1052,24 @@ export function getUpgradeAttachmentTargetKind(
   if (/attach to a side scheme/i.test(en)) return "sideScheme";
   if (/attach to a minion/i.test(en)) return "minion";
   if (/attach to an enemy|attach to the villain/i.test(en)) return "enemy";
+  if (/attach to an? (?:\[\[[^\]]+\]\] )?ally/i.test(en)) return "ally";
   return null;
 }
 
-/** E11: Detects upgrades that must be discarded upon changing to Alter-Ego (Boundless Rage, History with the Hand, Ice Slide) */
+/** E11 & M9: Detects upgrades that must be discarded upon changing to Alter-Ego (Boundless Rage, History with the Hand, Berserker Frenzy, Mental Paralysis) */
 export function shouldDiscardOnFlipToAlterEgo(card?: CardData): boolean {
   if (!card || card.type_code !== "upgrade") return false;
   const en = stripHtmlKeepIcons(card.real_text || "");
-  return /forced response:\s*after you change (?:form|to alter-ego form),\s*discard this card/i.test(
+  return /forced response:\s*after you (?:change|flip) (?:form|to alter-ego form),\s*discard this card/i.test(
+    en
+  );
+}
+
+/** M9: Detects upgrades that shuffle into deck on flip to Alter-Ego (Ice Slide) */
+export function shouldShuffleOnFlipToAlterEgo(card?: CardData): boolean {
+  if (!card || card.type_code !== "upgrade") return false;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  return /forced response:\s*after you (?:change|flip) (?:form|to alter-ego form),\s*shuffle this card into your deck/i.test(
     en
   );
 }
@@ -1273,7 +1283,9 @@ export function getAmplifyIconCount(card?: CardData): number {
 export function getUsesCount(card?: CardData): number {
   const txt = card?.real_text || card?.text || "";
   const m = txt.match(/\b(?:Uses|Usos)\s*\(\s*(\d+)/i);
-  return m ? parseInt(m[1], 10) : 0;
+  if (m) return parseInt(m[1], 10);
+  const m2 = txt.match(/enters play with (\d+) [^.]*?counters?/i);
+  return m2 ? parseInt(m2[1], 10) : 0;
 }
 
 export function hasRestrictedKeyword(card?: CardData): boolean {
@@ -2125,7 +2137,9 @@ export function getCardReadyHeroAbility(card?: CardData): CardReadyHeroAbility |
   if (/spend (?:a|\d+) /i.test(en)) return null;
 
   const hasReady =
-    /\bready (?:your hero|your identity|iron man|sp\/\/dr suit|storm|angel|hercules)\b/i.test(en);
+    /\bready (?:your hero|your identity|iron man|doctor strange|sp\/\/dr suit|storm|angel|hercules)\b/i.test(
+      en
+    );
   if (!hasReady) return null;
 
   const requiresExhaust = /\bexhaust\b/i.test(en);
@@ -2739,4 +2753,746 @@ export function getIdentityActiveAbilities(card?: CardData): IdentityActiveAbili
   }
 
   return list;
+}
+
+// ============================================================================
+// UPGRADE AUTOMATION CLASSIFIERS (GROUPS M1 – M9)
+// ============================================================================
+
+export interface AllyAttachmentStats {
+  thwart: number;
+  attack: number;
+  maxHp: number;
+  consequentialExtra: number;
+  piercing: boolean;
+  overkill: boolean;
+  ranged: boolean;
+  aerial: boolean;
+}
+
+/**
+ * M1 + M9: Parses passive stat & keyword bonuses granted by an upgrade attached to an ally
+ * (Inspired, Enraged, Reinforced Suit, Energy Spear, Sidearm, Laser Blaster, Comms Implant,
+ * Danger Room Training, Attack/Protective/Mission Training, Sky Cycle, Desperate Measures).
+ */
+export function getAllyAttachmentStats(card?: CardData): AllyAttachmentStats {
+  const empty: AllyAttachmentStats = {
+    thwart: 0,
+    attack: 0,
+    maxHp: 0,
+    consequentialExtra: 0,
+    piercing: false,
+    overkill: false,
+    ranged: false,
+    aerial: false,
+  };
+  if (!card || card.type_code !== "upgrade") return empty;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  if (!/attached ally/i.test(en)) return empty;
+
+  const thw = en.match(/attached ally gets[^.]*?\+(\d+)\s*THW/i);
+  const atk = en.match(/attached ally gets[^.]*?\+(\d+)\s*ATK/i);
+  const hp = en.match(/attached ally gets[^.]*?\+(\d+)\s*hit points?/i);
+  const cons = en.match(/takes\s*\+(\d+)\s*consequential damage/i);
+
+  return {
+    thwart: thw ? parseInt(thw[1], 10) : 0,
+    attack: atk ? parseInt(atk[1], 10) : 0,
+    maxHp: hp ? parseInt(hp[1], 10) : 0,
+    consequentialExtra: cons ? parseInt(cons[1], 10) : 0,
+    piercing: /\bgains?\s+piercing\b/i.test(en),
+    overkill: /\bgains?\s+overkill\b/i.test(en),
+    ranged: /\bgains?\s+ranged\b/i.test(en),
+    aerial: /\bgains?\s+\[\[aerial\]\]/i.test(en),
+  };
+}
+
+/** M1: Detects whether a card grants the [[Aerial]] trait to the hero */
+export function cardGrantsAerial(card?: CardData): boolean {
+  if (!card) return false;
+  if (/\baerial\b/i.test(card.real_traits || "")) return true;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  return /(?:you gain|your hero gains|gains?)\s+(?:the\s+)?\[\[aerial\]\]/i.test(en) && !/until the end/i.test(en);
+}
+
+/** M1: Detects cards that increase Restricted upgrade limit by 1 (Side Holster, Venom) */
+export function getRestrictedLimitBonus(card?: CardData): number {
+  if (!card) return 0;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  return /control 1 additional upgrade that has the restricted/i.test(en) ? 1 : 0;
+}
+
+export interface UpgradeActiveAction {
+  id: string;
+  label: string;
+  tooltip: string;
+  kind:
+    | "damage_enemy"
+    | "damage_all_enemies"
+    | "thwart_scheme"
+    | "thwart_all_schemes"
+    | "stun_enemy"
+    | "confuse_enemy"
+    | "sonic_rifle"
+    | "stun_gun_minion"
+    | "stun_gun_villain"
+    | "tough_self"
+    | "burstein_process"
+    | "draw_self"
+    | "ready_attached_ally"
+    | "ready_hero_special"
+    | "boost_next_basic_attack"
+    | "energy_channel_charge"
+    | "energy_channel_fire"
+    | "plan_b"
+    | "domino_pistol"
+    | "bishop_rifle"
+    | "plasma_rifle"
+    | "bazooka";
+  amount?: number;
+  aerialBonusAmount?: number;
+  aerialAffectsAllSchemes?: boolean;
+  requiresExhaust?: boolean;
+  requiresIdentityExhaust?: boolean;
+  consumesCounter?: number; // counters on this card
+  consumesIdentityCounter?: number; // War Machine ammo, Iron Fist chi, Spider-Ham toon
+  consumesTucked?: boolean; // Silk Organic Webbing
+  discardsSelf?: boolean;
+  selfDamage?: number;
+  spendResource?: "any" | "energy" | "physical" | "mental";
+  spendResourceCount?: number;
+  formOnly?: "hero" | "alter_ego";
+  overkill?: boolean;
+  piercing?: boolean;
+  ranged?: boolean;
+  isAttack?: boolean;
+  isThwart?: boolean;
+  nextCardDiscount?: number;
+  tone?: "rose" | "amber" | "sky" | "purple" | "emerald";
+}
+
+/**
+ * GROUPS M3, M4, M5, M6: Detects active play-area buttons for Upgrade cards!
+ */
+export function getUpgradeActiveActions(card?: CardData): UpgradeActiveAction[] {
+  if (!card || card.type_code !== "upgrade") return [];
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  if (!en) return [];
+
+  const actions: UpgradeActiveAction[] = [];
+  const code = card.code;
+  const rn = (card.real_name || "").toLowerCase();
+
+  // --- Specific well-known / special upgrades first ---
+  if (rn === "energy channel") {
+    actions.push(
+      {
+        id: "ec_charge",
+        label: "⚡ +1 Càrrega (⚡)",
+        tooltip: "Gasta 1 recurs [energy] de la reserva → +1 comptador d'energia aquí.",
+        kind: "energy_channel_charge",
+        spendResource: "energy",
+        spendResourceCount: 1,
+        tone: "amber",
+      },
+      {
+        id: "ec_fire",
+        label: "💥 Descarregar (2×Càrregues)",
+        tooltip: "Acció d'Heroi (atac): Descarta Energy Channel → 2 de dany per comptador (màx 10)!",
+        kind: "energy_channel_fire",
+        discardsSelf: true,
+        formOnly: "hero",
+        isAttack: true,
+        tone: "rose",
+      }
+    );
+    return actions;
+  }
+
+  if (rn === "powered gauntlets") {
+    actions.push({
+      id: "pg_fire",
+      label: "💥 1/2 Dany",
+      tooltip: "Acció d'Heroi (atac): Esgota → 1 de dany (2 si tens el tret Aeri).",
+      kind: "damage_enemy",
+      amount: 1,
+      aerialBonusAmount: 2,
+      requiresExhaust: true,
+      formOnly: "hero",
+      isAttack: true,
+      tone: "rose",
+    });
+    return actions;
+  }
+
+  if (rn === "mark v helmet") {
+    actions.push({
+      id: "mvh_thw",
+      label: "📋 -1 Amenaça (Tots si Aeri)",
+      tooltip: "Acció d'Heroi (intervenció): Esgota → -1 amenaça d'un pla (o de TOTS si tens Aeri).",
+      kind: "thwart_scheme",
+      amount: 1,
+      aerialAffectsAllSchemes: true,
+      requiresExhaust: true,
+      formOnly: "hero",
+      isThwart: true,
+      tone: "sky",
+    });
+    return actions;
+  }
+
+  if (rn === "multi-gun") {
+    actions.push(
+      {
+        id: "mg_dmg",
+        label: "💥 2 Dany",
+        tooltip: "Esgota Multi-Gun → 2 de dany a un enemic.",
+        kind: "damage_enemy",
+        amount: 2,
+        requiresExhaust: true,
+        formOnly: "hero",
+        tone: "rose",
+      },
+      {
+        id: "mg_thw",
+        label: "📋 -2 Amenaça",
+        tooltip: "Esgota Multi-Gun → treu 2 d'amenaça d'un pla.",
+        kind: "thwart_scheme",
+        amount: 2,
+        requiresExhaust: true,
+        formOnly: "hero",
+        tone: "sky",
+      }
+    );
+    return actions;
+  }
+
+  if (rn === "sonic rifle") {
+    actions.push({
+      id: "sr_use",
+      label: "🔊 Confondre / 3 Dany",
+      tooltip: "Esgota + -1 càrrega → Confon un enemic (o 3 de dany si ja està Confús!).",
+      kind: "sonic_rifle",
+      amount: 3,
+      requiresExhaust: true,
+      consumesCounter: 1,
+      formOnly: "hero",
+      tone: "purple",
+    });
+    return actions;
+  }
+
+  if (rn === "stun gun") {
+    actions.push(
+      {
+        id: "sg_minion",
+        label: "⚡ Atordir Sequaç (-1)",
+        tooltip: "Esgota + -1 càrrega → Atordeix un sequaç.",
+        kind: "stun_gun_minion",
+        requiresExhaust: true,
+        consumesCounter: 1,
+        formOnly: "hero",
+        tone: "amber",
+      },
+      {
+        id: "sg_villain",
+        label: "⚡ Atordir Vilà (-2)",
+        tooltip: "Esgota + -2 càrregues → Atordeix el Vilà.",
+        kind: "stun_gun_villain",
+        requiresExhaust: true,
+        consumesCounter: 2,
+        formOnly: "hero",
+        tone: "rose",
+      }
+    );
+    return actions;
+  }
+
+  if (rn === "burstein process") {
+    actions.push({
+      id: "bp_tough",
+      label: "🛡️ +Dur (Luke Cage)",
+      tooltip: "Acció d'Alter-Ego: Esgota → dona Dur a Luke Cage (2 si no en tenia).",
+      kind: "burstein_process",
+      requiresExhaust: true,
+      formOnly: "alter_ego",
+      tone: "emerald",
+    });
+    return actions;
+  }
+
+  if (rn === "focused rage") {
+    actions.push({
+      id: "fr_draw",
+      label: "🃏 +1 Carta (-1 PV)",
+      tooltip: "Acció d'Heroi: Esgota i rep 1 de dany → roba 1 carta.",
+      kind: "draw_self",
+      amount: 1,
+      requiresExhaust: true,
+      selfDamage: 1,
+      formOnly: "hero",
+      tone: "sky",
+    });
+    return actions;
+  }
+
+  if (rn === "tactical scanner") {
+    actions.push({
+      id: "ts_draw",
+      label: "🃏 Descartar → +5 Cartes",
+      tooltip: "Acció d'Heroi: Descarta → roba 5 cartes.",
+      kind: "draw_self",
+      amount: 5,
+      discardsSelf: true,
+      formOnly: "hero",
+      tone: "sky",
+    });
+    return actions;
+  }
+
+  if (rn === "sky cycle") {
+    actions.push({
+      id: "sc_ready_ally",
+      label: "⚡ Preparar Aliat",
+      tooltip: "Acció: Esgota Sky Cycle → prepara l'aliat vinculat.",
+      kind: "ready_attached_ally",
+      requiresExhaust: true,
+      tone: "amber",
+    });
+    return actions;
+  }
+
+  if (rn === "organic webbing" && code === "30011") {
+    actions.push({
+      id: "ow_ham_ready",
+      label: "⚡ Preparar (-1 Toon)",
+      tooltip: "Acció d'Heroi: Esgota i treu 1 comptador Toon → prepara Spider-Ham.",
+      kind: "ready_hero_special",
+      requiresExhaust: true,
+      consumesIdentityCounter: 1,
+      formOnly: "hero",
+      tone: "amber",
+    });
+    return actions;
+  }
+
+  if (rn === "organic webbing" && code === "52009") {
+    actions.push({
+      id: "ow_silk_ready",
+      label: "⚡ Preparar (-1 Sota Seda)",
+      tooltip: "Acció d'Heroi: Esgota i descarta 1 carta ficada sota Seda → prepara Seda.",
+      kind: "ready_hero_special",
+      requiresExhaust: true,
+      consumesTucked: true,
+      formOnly: "hero",
+      tone: "amber",
+    });
+    return actions;
+  }
+
+  if (rn === "keep 'em coming") {
+    actions.push({
+      id: "kec_ready",
+      label: "⚡ Preparar (-2 Chi)",
+      tooltip: "Acció d'Heroi: Treu 2 comptadors de Chi → prepara Iron Fist.",
+      kind: "ready_hero_special",
+      consumesIdentityCounter: 2,
+      formOnly: "hero",
+      tone: "amber",
+    });
+    return actions;
+  }
+
+  if (rn === "tenacity") {
+    actions.push({
+      id: "ten_ready",
+      label: "⚡ Preparar (✊+Desc)",
+      tooltip: "Acció d'Heroi: Gasta 1 [physical] de la reserva i descarta → prepara l'Heroi.",
+      kind: "ready_hero_special",
+      discardsSelf: true,
+      spendResource: "physical",
+      spendResourceCount: 1,
+      formOnly: "hero",
+      tone: "amber",
+    });
+    return actions;
+  }
+
+  if (rn === "stick-to-itiveness") {
+    actions.push({
+      id: "sti_ready",
+      label: "⚡ Preparar (✊+Esgota)",
+      tooltip: "Acció d'Heroi: Gasta 1 [physical] de la reserva i esgota → prepara l'Heroi.",
+      kind: "ready_hero_special",
+      requiresExhaust: true,
+      spendResource: "physical",
+      spendResourceCount: 1,
+      formOnly: "hero",
+      tone: "amber",
+    });
+    return actions;
+  }
+
+  if (rn === "plan b") {
+    actions.push({
+      id: "planb_fire",
+      label: "💥 2 Dany (Desc 1 aleat.)",
+      tooltip: "Acció d'Heroi: Esgota i descarta 1 carta aleatòria de la mà → 2 de dany a un enemic.",
+      kind: "plan_b",
+      amount: 2,
+      requiresExhaust: true,
+      formOnly: "hero",
+      tone: "rose",
+    });
+    return actions;
+  }
+
+  if (rn === "domino's pistol") {
+    actions.push({
+      id: "domino_fire",
+      label: "💥 Disparar (Top Maço)",
+      tooltip: "Esgota i descarta el top del maço → 1 de dany per cada icona de recurs (A distància).",
+      kind: "domino_pistol",
+      requiresExhaust: true,
+      formOnly: "hero",
+      ranged: true,
+      isAttack: true,
+      tone: "rose",
+    });
+    return actions;
+  }
+
+  if (rn === "bishop's rifle") {
+    actions.push({
+      id: "bishop_fire",
+      label: "💥 Disparar (Recursos mà)",
+      tooltip: "Esgota → 1 de dany per cada carta de recurs a la teva mà (A distància).",
+      kind: "bishop_rifle",
+      requiresExhaust: true,
+      formOnly: "hero",
+      ranged: true,
+      isAttack: true,
+      tone: "rose",
+    });
+    return actions;
+  }
+
+  if (rn === "plasma rifle") {
+    actions.push({
+      id: "plasma_rifle_fire",
+      label: "💥 Disparar (⚡→Victòria)",
+      tooltip: "Esgota + gasta ⚡ → 1 de dany per cada pla secundari a Victòria (màx 4, A distància).",
+      kind: "plasma_rifle",
+      requiresExhaust: true,
+      spendResource: "energy",
+      spendResourceCount: 1,
+      formOnly: "hero",
+      ranged: true,
+      isAttack: true,
+      tone: "rose",
+    });
+    return actions;
+  }
+
+  if (rn === "bazooka") {
+    actions.push({
+      id: "bazooka_fire",
+      label: "💥 Bazooka (Icones joc)",
+      tooltip: "Descarta Bazooka → 1 de dany per cada Crisi/Acceleració/Amplificació/Perill en joc!",
+      kind: "bazooka",
+      discardsSelf: true,
+      formOnly: "hero",
+      ranged: true,
+      isAttack: true,
+      tone: "rose",
+    });
+    return actions;
+  }
+
+  if (rn === "elektra's sai") {
+    actions.push({
+      id: "sai_fire",
+      label: "💥 1 Dany (-1 Cost)",
+      tooltip: "Acció d'Heroi: Esgota → 1 de dany a un enemic i -1 cost al següent esdeveniment.",
+      kind: "damage_enemy",
+      amount: 1,
+      requiresExhaust: true,
+      nextCardDiscount: 1,
+      formOnly: "hero",
+      tone: "rose",
+    });
+    return actions;
+  }
+
+  if (rn === "disguise") {
+    actions.push({
+      id: "disguise_thw",
+      label: "📋 -2 Amenaça (Esgota Id)",
+      tooltip: "Acció (intervenció): Esgota Disguise i la teva identitat → -2 amenaça d'un pla.",
+      kind: "thwart_scheme",
+      amount: 2,
+      requiresExhaust: true,
+      requiresIdentityExhaust: true,
+      isThwart: true,
+      tone: "sky",
+    });
+    return actions;
+  }
+
+  if (rn === "feel the flow") {
+    actions.push({
+      id: "ftf_thw",
+      label: "📋 -1 Amenaça (-1 Chi)",
+      tooltip: "Acció d'Heroi (intervenció): Treu 1 comptador de Chi → -1 amenaça d'un pla.",
+      kind: "thwart_scheme",
+      amount: 1,
+      consumesIdentityCounter: 1,
+      formOnly: "hero",
+      isThwart: true,
+      tone: "sky",
+    });
+    return actions;
+  }
+
+  if (rn === "missile launcher") {
+    actions.push({
+      id: "ml_fire",
+      label: "💥 2 Dany (-1 Munició)",
+      tooltip: "Esgota + treu 1 Munició de War Machine → 2 de dany (A distància).",
+      kind: "damage_enemy",
+      amount: 2,
+      requiresExhaust: true,
+      consumesIdentityCounter: 1,
+      formOnly: "hero",
+      ranged: true,
+      isAttack: true,
+      tone: "rose",
+    });
+    return actions;
+  }
+
+  // Group M6 Basic Attack Boosters (pre-attack buff buttons!)
+  if (rn === "hand cannon") {
+    actions.push({
+      id: "hc_boost",
+      label: "⚡ +2 ATC + Brutalitat (-1)",
+      tooltip: "Esgota + -1 càrrega → el teu següent atac bàsic guanya +2 ATC i Brutalitat!",
+      kind: "boost_next_basic_attack",
+      amount: 2,
+      requiresExhaust: true,
+      consumesCounter: 1,
+      overkill: true,
+      formOnly: "hero",
+      tone: "amber",
+    });
+    return actions;
+  }
+
+  if (rn === "godslayer") {
+    actions.push({
+      id: "gs_boost",
+      label: "⚡ +2 ATC (Únic)",
+      tooltip: "Esgota → el teu següent atac bàsic contra un enemic únic guanya +2 ATC!",
+      kind: "boost_next_basic_attack",
+      amount: 2,
+      requiresExhaust: true,
+      formOnly: "hero",
+      tone: "amber",
+    });
+    return actions;
+  }
+
+  if (rn === "sharp claws") {
+    actions.push({
+      id: "sc_boost",
+      label: "⚡ +1 ATC (Penetr/Brut)",
+      tooltip: "Esgota → el teu següent atac bàsic guanya +1 ATC i Brutalitat/Penetrant!",
+      kind: "boost_next_basic_attack",
+      amount: 1,
+      requiresExhaust: true,
+      piercing: true,
+      overkill: true,
+      formOnly: "hero",
+      tone: "amber",
+    });
+    return actions;
+  }
+
+  if (rn === "unyielding persistence") {
+    actions.push({
+      id: "up_tough",
+      label: "🛡️ Especial: +Dur",
+      tooltip: "Especial: Dona estat DUR a Nébula.",
+      kind: "tough_self",
+      formOnly: "hero",
+      tone: "emerald",
+    });
+    return actions;
+  }
+
+  if (rn === "evasive maneuvering") {
+    actions.push(
+      {
+        id: "em_stun",
+        label: "⚡ Especial: Atordir",
+        tooltip: "Especial: Atordeix un enemic.",
+        kind: "stun_enemy",
+        formOnly: "hero",
+        tone: "amber",
+      },
+      {
+        id: "em_confuse",
+        label: "😵 Especial: Confondre",
+        tooltip: "Especial: Confon un enemic.",
+        kind: "confuse_enemy",
+        formOnly: "hero",
+        tone: "purple",
+      }
+    );
+    return actions;
+  }
+
+  // --- Generic pattern detector for remaining M3 / M4 Action & Special upgrades! ---
+  const actionMatch = en.match(/(Hero Action|Alter-Ego Action|Action|Special)([^.]*(?:\.[^.]*)?)/i);
+  if (!actionMatch) return actions;
+  const header = actionMatch[1].toLowerCase();
+  const body = en.slice(actionMatch.index ?? 0);
+
+  const formOnly: "hero" | "alter_ego" | undefined = header.includes("hero")
+    ? "hero"
+    : header.includes("alter-ego")
+    ? "alter_ego"
+    : undefined;
+  const requiresExhaust = /\bexhaust\b/i.test(body.split("→")[0] || "");
+  const discardsSelf = /\bdiscard (?:this card|[^→.]*)/i.test(body.split("→")[0] || "") && !requiresExhaust;
+  const consumesCounter = /remove (\d+) [^→.]*counter/i.test(body.split("→")[0] || "") ? 1 : 0;
+  const selfDmgMatch = (body.split("→")[0] || "").match(/take (\d+) damage/i);
+  const selfDamage = selfDmgMatch ? parseInt(selfDmgMatch[1], 10) : 0;
+
+  let spendResource: UpgradeActiveAction["spendResource"];
+  let spendResourceCount = 0;
+  const preArrow = body.split("→")[0] || "";
+  if (/spend \[mental\]\[mental\]/i.test(preArrow)) {
+    spendResource = "mental";
+    spendResourceCount = 2;
+  } else if (/spend \[energy\]\[energy\]/i.test(preArrow)) {
+    spendResource = "energy";
+    spendResourceCount = 2;
+  } else if (/spend \[physical\]\[physical\]/i.test(preArrow)) {
+    spendResource = "physical";
+    spendResourceCount = 2;
+  } else if (/spend (?:a |1 )?\[energy\]/i.test(preArrow)) {
+    spendResource = "energy";
+    spendResourceCount = 1;
+  } else if (/spend (?:a |1 )?\[physical\]/i.test(preArrow)) {
+    spendResource = "physical";
+    spendResourceCount = 1;
+  } else if (/spend (?:a |1 )?\[mental\]/i.test(preArrow)) {
+    spendResource = "mental";
+    spendResourceCount = 1;
+  } else if (/spend (\d+) resources? of any type/i.test(preArrow)) {
+    const sm = preArrow.match(/spend (\d+) resources? of any type/i);
+    spendResource = "any";
+    spendResourceCount = sm ? parseInt(sm[1], 10) : 1;
+  }
+
+  const afterArrow = body.includes("→") ? body.split("→").slice(1).join("→") : body;
+
+  // Generic Damage Enemy / All Enemies
+  const allDmg = afterArrow.match(/deal (\d+) damage to (?:the villain and )?each enemy/i);
+  if (allDmg && !/choose a player/i.test(body)) {
+    const amt = parseInt(allDmg[1], 10);
+    actions.push({
+      id: "gen_aoe_dmg",
+      label: `💥 ${amt} Dany (Tots)`,
+      tooltip: cleanCardText(card.text || card.real_text || ""),
+      kind: "damage_all_enemies",
+      amount: amt,
+      requiresExhaust,
+      discardsSelf,
+      consumesCounter,
+      selfDamage,
+      spendResource,
+      spendResourceCount,
+      formOnly,
+      isAttack: /\(attack\)/i.test(body),
+      ranged: /\bgains? ranged\b/i.test(afterArrow),
+      piercing: /\bgains? piercing\b/i.test(afterArrow),
+      overkill: /\bgains? overkill\b/i.test(afterArrow),
+      tone: "rose",
+    });
+    return actions;
+  }
+
+  const singleDmg = afterArrow.match(/deal (\d+) damage to (?:an enemy|attached enemy)/i);
+  if (singleDmg && !/for each/i.test(afterArrow)) {
+    const amt = parseInt(singleDmg[1], 10);
+    const costTag = spendResourceCount > 0 ? ` (${spendResourceCount} rec)` : selfDamage > 0 ? ` (-${selfDamage} PV)` : "";
+    actions.push({
+      id: "gen_dmg",
+      label: `💥 ${amt} Dany${costTag}`,
+      tooltip: cleanCardText(card.text || card.real_text || ""),
+      kind: "damage_enemy",
+      amount: amt,
+      requiresExhaust,
+      discardsSelf,
+      consumesCounter,
+      selfDamage,
+      spendResource,
+      spendResourceCount,
+      formOnly,
+      isAttack: /\(attack\)/i.test(body),
+      ranged: /\bgains? ranged\b/i.test(afterArrow),
+      piercing: /\bgains? piercing\b/i.test(afterArrow),
+      overkill: /\bgains? overkill\b/i.test(afterArrow),
+      tone: "rose",
+    });
+    return actions;
+  }
+
+  // Generic Thwart All Schemes / Single Scheme
+  const allThw = afterArrow.match(/remove (\d+) threat from each scheme/i);
+  if (allThw) {
+    const amt = parseInt(allThw[1], 10);
+    actions.push({
+      id: "gen_aoe_thw",
+      label: `📋 -${amt} Tots Plans`,
+      tooltip: cleanCardText(card.text || card.real_text || ""),
+      kind: "thwart_all_schemes",
+      amount: amt,
+      requiresExhaust,
+      discardsSelf,
+      consumesCounter,
+      spendResource,
+      spendResourceCount,
+      formOnly,
+      isThwart: /\(thwart\)/i.test(body),
+      tone: "sky",
+    });
+    return actions;
+  }
+
+  const singleThw = afterArrow.match(/remove (\d+) threat from (?:a scheme|among schemes)/i);
+  if (singleThw) {
+    const amt = parseInt(singleThw[1], 10);
+    const costTag = spendResourceCount > 0 ? ` (${spendResourceCount} rec)` : "";
+    actions.push({
+      id: "gen_thw",
+      label: `📋 -${amt} Amenaça${costTag}`,
+      tooltip: cleanCardText(card.text || card.real_text || ""),
+      kind: "thwart_scheme",
+      amount: amt,
+      requiresExhaust,
+      discardsSelf,
+      consumesCounter,
+      spendResource,
+      spendResourceCount,
+      formOnly,
+      isThwart: /\(thwart\)/i.test(body),
+      tone: "sky",
+    });
+    return actions;
+  }
+
+  return actions;
 }

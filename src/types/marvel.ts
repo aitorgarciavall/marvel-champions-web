@@ -73,7 +73,7 @@ export interface CardInstance {
   counters: number;
   status: StatusTokens;
   ownerId?: string;
-  attachedToKind?: "villain" | "minion" | "sideScheme" | "mainScheme";
+  attachedToKind?: "villain" | "minion" | "sideScheme" | "mainScheme" | "ally";
   attachedToUid?: string;
 }
 
@@ -143,6 +143,13 @@ export interface PlayerState {
   identityCounterLabel?: string;
   roundAspectBonuses?: string[]; // Spider-Woman: unique aspects played this round (+1 THW/ATK/DEF each)
   roundHeroStatBonus?: number; // Adam Warlock Leadership (+1 THW/ATK/DEF until end of round)
+  phaseAttackBonus?: number; // Fluid Motion (+1 ATK until end of phase)
+  nextBasicAttackBonus?: {
+    atk: number;
+    overkill?: boolean;
+    piercing?: boolean;
+    label?: string;
+  } | null; // Hand Cannon, Godslayer, Sharp Claws, Super-Charged
   tuckedCards?: CardInstance[]; // Silk, Echo tucked cards under identity
   setAsideCards?: CardInstance[]; // Valkyrie Death-Glow, Rogue Touched, Iceman Frostbite x6
   nextCardCostDiscount?: number; // pending cost discount from Helicarrier, Deft Focus, Steve Rogers, etc.
@@ -262,6 +269,10 @@ export interface GamePromptOption {
     | "grant_discount"
     | "return_event_to_hand"
     | "flip_psi_energy"
+    | "rapid_response_ally"
+    | "counterattack_villain"
+    | "exhaust_and_draw_all_1"
+    | "exhaust_and_tough"
     | "info_only";
   source?: "hand" | "playArea" | "identity";
   cost?: number;

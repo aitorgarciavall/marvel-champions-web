@@ -91,6 +91,21 @@ import {
   resolveIdentityModal,
   triggerIdentityActiveAbility,
 } from "@/lib/identityAbilities";
+import {
+  applyCheatDeathUpgrades,
+  applyUpgradeStartPlayerPhaseTriggers,
+  applyUpgradeTriggersOnCardPlayed,
+  applyUpgradeTriggersOnDefeat,
+  applyUpgradeTriggersOnDefendOrDamage,
+  applyUpgradeTriggersOnFlip,
+  autoFlipShadowcatMassForm,
+  getAttachedAllyBonuses,
+  getEnemyAttachmentModifiers,
+  getPlayerRestrictedLimit,
+  isShadowcatPhased,
+  triggerUpgradeActiveAction,
+  tryInterceptEnemyAttackWithUpgrade,
+} from "@/lib/upgradeAbilities";
 
 export function uid(prefix = "c"): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
@@ -309,6 +324,14 @@ export function getEffectiveHeroStats(
     bonusThwart += player.roundHeroStatBonus!;
     bonusAttack += player.roundHeroStatBonus!;
     bonusDefense += player.roundHeroStatBonus!;
+  }
+
+  // Fluid Motion phase attack bonus & Hand Cannon / Godslayer / Sharp Claws next basic attack bonus
+  if (!player.isAlterEgo && (player.phaseAttackBonus ?? 0) > 0) {
+    bonusAttack += player.phaseAttackBonus!;
+  }
+  if (!player.isAlterEgo && (player.nextBasicAttackBonus?.atk ?? 0) > 0) {
+    bonusAttack += player.nextBasicAttackBonus!.atk;
   }
 
   // Drax Hero (19001a): +1 ATK per vengeance counter
@@ -759,7 +782,7 @@ export type GameAction =
       type: "ATTACH_PLAY_CARD";
       playerId: string;
       cardUid: string;
-      targetKind: "villain" | "minion" | "sideScheme" | "mainScheme";
+      targetKind: "villain" | "minion" | "sideScheme" | "mainScheme" | "ally";
       targetUid?: string;
     }
   | { type: "TRIGGER_PROMPT_OPTION"; optionId: string }
@@ -837,6 +860,7 @@ export type GameAction =
   | { type: "ADJUST_IDENTITY_COUNTER"; playerId: string; delta: number }
   | { type: "USE_CHAOS_CONTROL"; playerId: string; boostCardUid: string }
   | { type: "PLAY_TOP_DECK_CARD"; playerId: string }
+  | { type: "USE_UPGRADE_ACTION"; playerId: string; cardUid: string; actionId: string }
   | { type: "SEND_CHAT"; actor: string; message: string };
 
 function pushLog(
@@ -1211,8 +1235,10 @@ function dealDamageToVillain(
     return applyRetaliateDamage(afterTough, vKw.retaliate, state.villain.setName, opts, catalog);
   }
 
+  const vAttMods = getEnemyAttachmentModifiers(state, "villain", undefined, catalog);
+  const finalAmount = amount + vAttMods.extraDamageTaken;
   const pierced = state.villain.status.tough && opts?.piercing;
-  const nextHp = Math.max(0, state.villain.hp - amount);
+  const nextHp = Math.max(0, state.villain.hp - finalAmount);
   const survived = nextHp > 0;
   let nextState: GameState = {
     ...state,
@@ -1224,7 +1250,9 @@ function dealDamageToVillain(
     log: pushLog(
       state.log,
       attackerLabel,
-      `fa ${amount} de dany a ${state.villain.setName}${
+      `fa ${finalAmount} de dany${
+        vAttMods.extraDamageTaken > 0 ? ` (+${vAttMods.extraDamageTaken} millora)` : ""
+      } a ${state.villain.setName}${
         pierced ? " (Penetrant retira DUR!)" : ""
       } (${nextHp}/${state.villain.maxHp} PV).`
     ),
@@ -1283,10 +1311,12 @@ function dealDamageToTarget(
     return applyRetaliateDamage(afterTough, mRetaliate, mName, opts, catalog);
   }
 
+  const mAttMods = getEnemyAttachmentModifiers(state, "minion", minion.uid, catalog);
+  const effDmg = amount + mAttMods.extraDamageTaken;
   const pierced = minion.status.tough && opts?.piercing;
-  const maxHp = info?.health ?? 3;
+  const maxHp = (info?.health ?? 3) + mAttMods.extraHp;
   const remHpBefore = Math.max(1, maxHp - minion.damage);
-  const nextDamage = minion.damage + amount;
+  const nextDamage = minion.damage + effDmg;
   const defeated = nextDamage >= maxHp;
 
   if (defeated) {
@@ -1300,7 +1330,8 @@ function dealDamageToTarget(
     const reminder = hasWhenDefeatedEffect(info)
       ? " ⚠️ Recorda resoldre el seu efecte «Cuando se derrote»!"
       : "";
-    const overkillExcess = opts?.overkill ? Math.max(0, amount - remHpBefore) : 0;
+    const hasOverkill = Boolean(opts?.overkill || mAttMods.grantsOverkill);
+    const overkillExcess = hasOverkill ? Math.max(0, effDmg - remHpBefore) : 0;
 
     // E7 + E8: Check attached upgrades on defeated minion (Spider-Tracer!) and defeat responses (Interrogation Room, Hall of Heroes)
     const defeatOpts: GamePromptOption[] = [];
@@ -1448,6 +1479,14 @@ function dealDamageToTarget(
       cleaned,
       excessDmg,
       Boolean(opts?.attacker),
+      catalog
+    );
+    nextState = applyUpgradeTriggersOnDefeat(
+      nextState,
+      attackerPlayerId,
+      "minion",
+      minion.uid,
+      cleaned,
       catalog
     );
     return nextState;
@@ -1653,6 +1692,14 @@ function removeThreatFromTarget(
       cleaned,
       0,
       false,
+      catalog
+    );
+    nextStateAfterSs = applyUpgradeTriggersOnDefeat(
+      nextStateAfterSs,
+      actorP?.id,
+      "side_scheme",
+      scheme.uid,
+      cleaned,
       catalog
     );
     return nextStateAfterSs;
@@ -2691,6 +2738,8 @@ export function applyGameAction(
 
       // GROUP 5: Extended form-change responses (Drax, Spectrum, War Machine, Miles, Colossus AE, Rogue, Bishop, Magik, Iceman, Magneto, Echo, Elektra)
       afterFlip = applyExtendedFormChangeResponses(afterFlip, target.id, nextCard, catalog);
+      // GROUP M9: Upgrade flip triggers (Upgraded Chassis Tough, Ice Slide shuffle into deck)
+      afterFlip = applyUpgradeTriggersOnFlip(afterFlip, target.id, nextAlter, catalog);
 
       return afterFlip;
     }
@@ -2979,11 +3028,12 @@ export function applyGameAction(
           }
 
           if (hasRestrictedKeyword(targetInfo)) {
+            const restLimit = getPlayerRestrictedLimit(nextP, catalog);
             const restCount = nextPlayArea.filter((c) =>
               hasRestrictedKeyword(catalog.byCode.get(c.code))
             ).length;
-            if (restCount > 2) {
-              restrictedWarning = ` ⚠️ Límit de Restringides (${restCount}/2): descarta 1 millora Restringida!`;
+            if (restCount > restLimit) {
+              restrictedWarning = ` ⚠️ Límit de Restringides (${restCount}/${restLimit}): descarta 1 millora Restringida!`;
             }
           }
         }
@@ -3773,6 +3823,20 @@ export function applyGameAction(
         targetInfo,
         catalog
       );
+      // GROUP M6: Card-played upgrade triggers (Embiggen!, Shrink, Honed Technique, Gamora's Sword, Fluid Motion, Pain Tolerance, Ionic Physiology, Move in Shadow, No Time to Bleed, Death by a Thousand Cuts, Test the Defense, Jubilee, Flow Like Water, Hulkling Shapes!)
+      const paidResSummary = {
+        energy: player.resourcePool.energy + paymentCards.reduce((s, c) => s + getCardResources(catalog.byCode.get(c.code)).energy, 0),
+        physical: player.resourcePool.physical + paymentCards.reduce((s, c) => s + getCardResources(catalog.byCode.get(c.code)).physical, 0),
+        mental: player.resourcePool.mental + paymentCards.reduce((s, c) => s + getCardResources(catalog.byCode.get(c.code)).mental, 0),
+        wild: player.resourcePool.wild + paymentCards.reduce((s, c) => s + getCardResources(catalog.byCode.get(c.code)).wild, 0),
+      };
+      afterPlayState = applyUpgradeTriggersOnCardPlayed(
+        afterPlayState,
+        player.id,
+        targetInfo,
+        paidResSummary,
+        catalog
+      );
 
       return afterPlayState;
     }
@@ -3992,9 +4056,11 @@ export function applyGameAction(
 
         const attackTarget: AttackTarget = action.attackTarget ?? { kind: "villain" };
 
-        if (attackTarget.kind === "villain") {
-          const guardMinion = player.engagedMinions.find((m) =>
-            hasGuardKeyword(catalog.byCode.get(m.code))
+        if (attackTarget.kind === "villain" && !isShadowcatPhased(player)) {
+          const guardMinion = player.engagedMinions.find(
+            (m) =>
+              hasGuardKeyword(catalog.byCode.get(m.code)) &&
+              !getEnemyAttachmentModifiers(state, "minion", m.uid, catalog).losesGuard
           );
           if (guardMinion) {
             const gName = catalog.byCode.get(guardMinion.code)?.name ?? "Sequaç";
@@ -4012,6 +4078,7 @@ export function applyGameAction(
         }
 
         const atk = eff.attack;
+        const atkBonus = player.nextBasicAttackBonus;
         const isQuicksilverReady =
           (idCard.real_name || "").toLowerCase() === "quicksilver" &&
           !player.basicReadyUsedThisPhase;
@@ -4034,6 +4101,7 @@ export function applyGameAction(
                   ...p,
                   identityExhausted: isQuicksilverReady ? false : true,
                   basicReadyUsedThisPhase: isQuicksilverReady ? true : p.basicReadyUsedThisPhase,
+                  nextBasicAttackBonus: null,
                   playArea:
                     postDiscUids.size > 0
                       ? p.playArea.filter((c) => !postDiscUids.has(c.uid))
@@ -4054,8 +4122,8 @@ export function applyGameAction(
           `${player.name} (${idCard.name})`,
           catalog,
           {
-            piercing: heroKw.piercing || Boolean(bruteForce),
-            overkill: heroKw.overkill,
+            piercing: heroKw.piercing || Boolean(bruteForce) || Boolean(atkBonus?.piercing),
+            overkill: heroKw.overkill || Boolean(atkBonus?.overkill),
             ranged: heroKw.ranged,
             attacker: { kind: "hero", playerId: player.id },
           }
@@ -4086,6 +4154,7 @@ export function applyGameAction(
             ),
           };
         }
+        afterAtk = autoFlipShadowcatMassForm(afterAtk, player.id, catalog);
         return applyBasicActionIdentityTriggers(afterAtk, player.id, "attack", catalog, allCards);
       }
 
@@ -4115,7 +4184,7 @@ export function applyGameAction(
 
         const thwartTarget: ThwartTarget = action.thwartTarget ?? { kind: "mainScheme" };
 
-        if (thwartTarget.kind === "mainScheme") {
+        if (thwartTarget.kind === "mainScheme" && !isShadowcatPhased(player)) {
           const crisisScheme = state.villain.sideSchemes.find((ss) =>
             hasCrisisIcon(catalog.byCode.get(ss.code))
           );
@@ -4251,10 +4320,11 @@ export function applyGameAction(
         }
 
         const effAlly = getEffectiveHeroStats(player, catalog);
-        const atk = Math.max(0, (info.attack ?? 1) + effAlly.allyAttackBonus);
-        const conseq = info.attack_cost ?? 1;
+        const attAlly = getAttachedAllyBonuses(state, ally.uid, catalog);
+        const atk = Math.max(0, (info.attack ?? 1) + effAlly.allyAttackBonus + attAlly.attack);
+        const conseq = (info.attack_cost ?? 1) + attAlly.consequentialExtra;
         const nextDamage = ally.damage + conseq;
-        const maxHp = (info.health ?? 2) + effAlly.allyMaxHpBonus;
+        const maxHp = (info.health ?? 2) + effAlly.allyMaxHpBonus + attAlly.maxHp;
         const defeated = nextDamage >= maxHp;
 
         let nextState: GameState = {
@@ -4279,9 +4349,9 @@ export function applyGameAction(
         };
 
         nextState = dealDamageToTarget(nextState, attackTarget, atk, info.name, catalog, {
-          piercing: hasPiercingKeyword(info),
-          overkill: hasOverkillKeyword(info),
-          ranged: hasRangedKeyword(info),
+          piercing: hasPiercingKeyword(info) || attAlly.piercing,
+          overkill: hasOverkillKeyword(info) || attAlly.overkill,
+          ranged: hasRangedKeyword(info) || attAlly.ranged,
           attacker: defeated
             ? undefined
             : { kind: "ally", playerId: player.id, cardUid: ally.uid },
@@ -4295,6 +4365,14 @@ export function applyGameAction(
               `rep ${conseq} de dany derivat i és derrotat (va al descart).`
             ),
           };
+          nextState = applyUpgradeTriggersOnDefeat(
+            nextState,
+            player.id,
+            "ally",
+            ally.uid,
+            ally,
+            catalog
+          );
         }
         return nextState;
       }
@@ -4323,7 +4401,7 @@ export function applyGameAction(
 
         const thwartTarget: ThwartTarget = action.thwartTarget ?? { kind: "mainScheme" };
 
-        if (thwartTarget.kind === "mainScheme") {
+        if (thwartTarget.kind === "mainScheme" && !isShadowcatPhased(player)) {
           const crisisScheme = state.villain.sideSchemes.find((ss) =>
             hasCrisisIcon(catalog.byCode.get(ss.code))
           );
@@ -4359,10 +4437,11 @@ export function applyGameAction(
         }
 
         const effAlly = getEffectiveHeroStats(player, catalog);
-        const thw = Math.max(0, (info.thwart ?? 1) + effAlly.allyThwartBonus);
+        const attAlly = getAttachedAllyBonuses(state, ally.uid, catalog);
+        const thw = Math.max(0, (info.thwart ?? 1) + effAlly.allyThwartBonus + attAlly.thwart);
         const conseq = info.thwart_cost ?? 1;
         const nextDamage = ally.damage + conseq;
-        const maxHp = (info.health ?? 2) + effAlly.allyMaxHpBonus;
+        const maxHp = (info.health ?? 2) + effAlly.allyMaxHpBonus + attAlly.maxHp;
         const defeated = nextDamage >= maxHp;
 
         let nextState: GameState = {
@@ -4396,6 +4475,14 @@ export function applyGameAction(
               `rep ${conseq} de dany derivat i és derrotat (va al descart).`
             ),
           };
+          nextState = applyUpgradeTriggersOnDefeat(
+            nextState,
+            player.id,
+            "ally",
+            ally.uid,
+            ally,
+            catalog
+          );
         }
         return nextState;
       }
@@ -4426,54 +4513,16 @@ export function applyGameAction(
 
       // Hero form (or forced attack) -> Villain Attacks!
       if (shouldAttack) {
-        // E7: Check if Villain has Webbed Up (01009) attached -> cancel attack, stun villain, discard Webbed Up!
-        let webbedOwnerId: string | null = null;
-        let webbedCard: CardInstance | null = null;
-        for (const p of state.players) {
-          const found = p.playArea.find(
-            (c) =>
-              c.attachedToKind === "villain" &&
-              (catalog.byCode.get(c.code)?.real_name || "").toLowerCase() === "webbed up"
-          );
-          if (found) {
-            webbedOwnerId = p.id;
-            webbedCard = found;
-            break;
-          }
-        }
-        if (webbedOwnerId && webbedCard) {
-          const st = toggleStatusSmart(state.villain.status, "stunned", {
-            isStalwart: vKw.stalwart,
-            isSteady: vKw.steady,
-          });
-          return {
-            ...state,
-            players: state.players.map((p) =>
-              p.id === webbedOwnerId
-                ? {
-                    ...p,
-                    playArea: p.playArea.filter((c) => c.uid !== webbedCard!.uid),
-                    discard: [
-                      {
-                        ...webbedCard!,
-                        exhausted: false,
-                        attachedToKind: undefined,
-                        attachedToUid: undefined,
-                      },
-                      ...p.discard,
-                    ],
-                  }
-                : p
-            ),
-            villain: { ...state.villain, status: st.next },
-            log: pushLog(
-              state.log,
-              state.villain.setName,
-              `🕸️ «Envuelto en telaraña» anul·la l'atac, deixa el vilà ATORDIT i es descarta!`,
-              "phase"
-            ),
-            updatedAt: now,
-          };
+        // E7 + M9: Check if Villain has Webbed Up / Phased and Confused / Frozen Solid attached!
+        const intercepted = tryInterceptEnemyAttackWithUpgrade(
+          state,
+          "villain",
+          undefined,
+          undefined,
+          catalog
+        );
+        if (intercepted.intercepted) {
+          return intercepted.state;
         }
 
         if (isStatusEffective(state.villain.status, "stunned", vKw.steady)) {
@@ -4497,7 +4546,8 @@ export function applyGameAction(
         const nextBoosts = boostInst
           ? [...boost.villain.boostCards, boostInst]
           : boost.villain.boostCards;
-        const baseAtk = (vCard?.attack ?? 2) + attachAtkBonus;
+        const vUpgradeMods = getEnemyAttachmentModifiers(state, "villain", undefined, catalog);
+        const baseAtk = Math.max(0, (vCard?.attack ?? 2) + attachAtkBonus + vUpgradeMods.attackMod);
         return {
           ...state,
           villain: { ...boost.villain, boostCards: nextBoosts },
@@ -4763,9 +4813,11 @@ export function applyGameAction(
         const defPlayerId = act.defenderPlayerId ?? targetPlayer.id;
         const defPlayer = players.find((p) => p.id === defPlayerId) ?? targetPlayer;
         const defStat = getEffectiveHeroStats(defPlayer, catalog).defense;
-        const rawNetDamage = act.preventAllDamage
-          ? 0
-          : Math.max(0, effectiveAttackPower - defStat);
+        const shadowcatImmune = isShadowcatPhased(defPlayer);
+        const rawNetDamage =
+          act.preventAllDamage || shadowcatImmune
+            ? 0
+            : Math.max(0, effectiveAttackPower - defStat);
         const grootAbs = applyGrootDamageAbsorption(defPlayer, rawNetDamage);
         const netDamage = grootAbs.remainingDamage;
         const isLukeCage = getActiveIdentityCode(defPlayer) === "62001a" || getActiveIdentityCode(defPlayer) === "62001b";
@@ -4873,6 +4925,7 @@ export function applyGameAction(
         const afterP = nextState.players.find((p) => p.id === hitPlayerId);
         const actualDmg = beforeP && afterP ? Math.max(0, beforeP.hp - afterP.hp) : 0;
         if (actualDmg > 0) {
+          nextState = applyCheatDeathUpgrades(nextState, hitPlayerId, true, catalog);
           nextState = applyPlayerTookDamageIdentityTriggers(
             nextState,
             hitPlayerId,
@@ -4881,6 +4934,14 @@ export function applyGameAction(
             catalog
           );
         }
+        nextState = applyUpgradeTriggersOnDefendOrDamage(
+          nextState,
+          hitPlayerId,
+          actualDmg,
+          true,
+          act.defenseMode === "hero",
+          catalog
+        );
         // Drax Hero (19001a): After villain attacks Drax -> +1 vengeance counter (max 3), else draw 1!
         const draxP = nextState.players.find((p) => p.id === hitPlayerId);
         if (draxP && !draxP.isAlterEgo && getActiveIdentityCode(draxP) === "19001a" && draxP.hp > 0) {
@@ -5070,7 +5131,18 @@ export function applyGameAction(
           };
         }
         drawVillainousBoost();
-        const rawDmg = (info?.attack ?? 1) + villainousBoost;
+        const mIntercept = tryInterceptEnemyAttackWithUpgrade(
+          state,
+          "minion",
+          minion.uid,
+          owner.id,
+          catalog
+        );
+        if (mIntercept.intercepted) {
+          return mIntercept.state;
+        }
+        const mMods = getEnemyAttachmentModifiers(state, "minion", minion.uid, catalog);
+        const rawDmg = Math.max(0, (info?.attack ?? 1) + villainousBoost + mMods.attackMod);
         const grootAbs = applyGrootDamageAbsorption(owner, rawDmg);
         const dmg = grootAbs.remainingDamage;
         const isLukeCage = getActiveIdentityCode(owner) === "62001a" || getActiveIdentityCode(owner) === "62001b";
@@ -5125,11 +5197,20 @@ export function applyGameAction(
           };
         }
         if (actualMinionDmg > 0) {
+          nextState = applyCheatDeathUpgrades(nextState, owner.id, true, catalog);
           nextState = applyPlayerTookDamageIdentityTriggers(
             nextState,
             owner.id,
             actualMinionDmg,
             true,
+            catalog
+          );
+          nextState = applyUpgradeTriggersOnDefendOrDamage(
+            nextState,
+            owner.id,
+            actualMinionDmg,
+            true,
+            false,
             catalog
           );
         }
@@ -5578,6 +5659,8 @@ export function applyGameAction(
               ? "Pla Principal"
               : action.targetKind === "sideScheme"
               ? "Pla Secundari"
+              : action.targetKind === "ally"
+              ? "Aliat"
               : "Sequaç"
           }.`
         ),
@@ -6087,6 +6170,105 @@ export function applyGameAction(
             player.name,
             `🔮 Control d'Energia Psíquica: gira la millora a "${nextInfo?.name ?? nextCode}"!`
           ),
+        };
+      }
+
+      if (opt.effect === "rapid_response_ally" && opt.cardUid) {
+        const [rrUid, allyUid] = opt.cardUid.split("|");
+        const rrCard = player.playArea.find((c) => c.uid === rrUid);
+        const allyCard = player.discard.find((c) => c.uid === allyUid);
+        if (!rrCard || !allyCard) return baseCleared;
+        const aName = catalog.byCode.get(allyCard.code)?.name ?? "Aliat";
+        return {
+          ...baseCleared,
+          players: baseCleared.players.map((p) =>
+            p.id === player.id
+              ? {
+                  ...p,
+                  playArea: [
+                    ...p.playArea.filter((c) => c.uid !== rrCard.uid),
+                    { ...allyCard, exhausted: false, damage: 1, status: emptyStatus() },
+                  ],
+                  discard: [
+                    { ...rrCard, exhausted: false },
+                    ...p.discard.filter((c) => c.uid !== allyCard.uid),
+                  ],
+                }
+              : p
+          ),
+          log: pushLog(
+            baseCleared.log,
+            player.name,
+            `⚡ Resposta Ràpida: descarta la millora i retorna "${aName}" en joc amb 1 de dany!`
+          ),
+        };
+      }
+
+      if (opt.effect === "counterattack_villain" && opt.cardUid) {
+        const caCard = player.playArea.find((c) => c.uid === opt.cardUid);
+        const dmg = opt.amount ?? 1;
+        const nextSt: GameState = {
+          ...baseCleared,
+          players: baseCleared.players.map((p) =>
+            p.id === player.id && caCard
+              ? {
+                  ...p,
+                  playArea: p.playArea.filter((c) => c.uid !== caCard.uid),
+                  discard: [{ ...caCard, exhausted: false }, ...p.discard],
+                }
+              : p
+          ),
+        };
+        return dealDamageToVillain(
+          nextSt,
+          dmg,
+          `${player.name} (Contraatac)`,
+          catalog,
+          { ranged: true }
+        );
+      }
+
+      if (opt.effect === "exhaust_and_draw_all_1" && opt.cardUid) {
+        let nextLog = baseCleared.log;
+        let nextVillain = baseCleared.villain;
+        const players = baseCleared.players.map((p) => {
+          const baseP =
+            p.id === player.id
+              ? {
+                  ...p,
+                  playArea: p.playArea.map((c) =>
+                    c.uid === opt.cardUid ? { ...c, exhausted: true } : c
+                  ),
+                }
+              : p;
+          const res = drawFromPlayerDeck(baseP, 1, nextLog, nextVillain);
+          nextLog = res.log;
+          nextVillain = res.villain;
+          return res.player;
+        });
+        return {
+          ...baseCleared,
+          players,
+          villain: nextVillain,
+          log: pushLog(nextLog, player.name, `📋 ${opt.label}!`),
+        };
+      }
+
+      if (opt.effect === "exhaust_and_tough" && opt.cardUid) {
+        return {
+          ...baseCleared,
+          players: baseCleared.players.map((p) =>
+            p.id === player.id
+              ? {
+                  ...p,
+                  status: { ...p.status, tough: true },
+                  playArea: p.playArea.map((c) =>
+                    c.uid === opt.cardUid ? { ...c, exhausted: true } : c
+                  ),
+                }
+              : p
+          ),
+          log: pushLog(baseCleared.log, player.name, `🛡️ ${opt.label}!`),
         };
       }
 
@@ -6879,6 +7061,8 @@ export function applyGameAction(
           identityExhausted: false,
           basicReadyUsedThisPhase: false,
           identityPhaseFlags: {},
+          phaseAttackBonus: 0,
+          nextBasicAttackBonus: null,
           resourcePool: emptyResourcePool(),
           nextCardCostDiscount: 0,
           playArea: preRes.player.playArea.map((c) => ({ ...c, exhausted: false })),
@@ -6953,6 +7137,8 @@ export function applyGameAction(
         identityPhaseFlags: {},
         roundAspectBonuses: [],
         roundHeroStatBonus: 0,
+        phaseAttackBonus: 0,
+        nextBasicAttackBonus: null,
         basicReadyUsedThisPhase: false,
         nextCardCostDiscount: 0,
         resourcePool: emptyResourcePool(),
@@ -6972,8 +7158,9 @@ export function applyGameAction(
         ),
         updatedAt: now,
       };
-      // GROUP 4: Start-of-player-phase triggers (Wolverine Healing Factor +2 PV, Tigra On the Hunt, Rogue, Nebula!)
-      return applyStartPlayerPhaseIdentityTriggers(baseNextRound, catalog);
+      // GROUP 4 + M9: Start-of-player-phase triggers (Wolverine, Tigra, Rogue, Nebula, Puncture Wound!)
+      const afterIdStart = applyStartPlayerPhaseIdentityTriggers(baseNextRound, catalog);
+      return applyUpgradeStartPlayerPhaseTriggers(afterIdStart, catalog);
     }
 
     case "PASS_FIRST_PLAYER": {
@@ -8246,6 +8433,41 @@ export function applyGameAction(
         ),
         updatedAt: now,
       };
+    }
+
+    case "USE_UPGRADE_ACTION": {
+      const nextSt = triggerUpgradeActiveAction(
+        state,
+        action.playerId,
+        action.cardUid,
+        action.actionId,
+        catalog
+      );
+      // Zero Soroll: if pendingEventTarget was opened with only 1 legal enemy/scheme in solo, resolve immediately!
+      const pt = nextSt.pendingEventTarget;
+      if (pt && nextSt.villain) {
+        if (pt.kind === "attack" && pt.targetScope === "enemy") {
+          const anyMinions = nextSt.players.some((p) => p.engagedMinions.length > 0);
+          if (!anyMinions) {
+            return applyGameAction(
+              nextSt,
+              { type: "RESOLVE_EVENT_TARGET", attackTarget: { kind: "villain" } },
+              catalog,
+              allCards
+            );
+          }
+        } else if (pt.kind === "thwart" && pt.targetScope === "scheme") {
+          if (nextSt.villain.sideSchemes.length === 0) {
+            return applyGameAction(
+              nextSt,
+              { type: "RESOLVE_EVENT_TARGET", thwartTarget: { kind: "mainScheme" } },
+              catalog,
+              allCards
+            );
+          }
+        }
+      }
+      return evaluateGameOutcome(nextSt, catalog);
     }
 
     case "SEND_CHAT": {
