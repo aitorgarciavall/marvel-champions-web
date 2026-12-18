@@ -342,7 +342,7 @@ export function GameLobby({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-[300px] overflow-y-auto pr-1 pt-0.5 pb-1">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-[360px] overflow-y-auto pr-1 pt-0.5 pb-1">
               {visibleBoxes.map((box) => {
                 const isSelected = box.packCode === activePackCode;
                 const kindLabel =
@@ -351,16 +351,19 @@ export function GameLobby({
                     : box.meta.kind === "campaign"
                     ? "Campanya"
                     : "Pack";
+                const isFlatCover = !["cw", "fne", "gob", "twc", "toafk", "hood", "tt"].includes(
+                  box.packCode
+                );
                 return (
                   <button
                     key={box.packCode}
                     type="button"
                     disabled={!isHost}
                     onClick={() => handleSelectBox(box.packCode)}
-                    className={`group relative flex flex-col items-center p-2 rounded-xl border-[2.5px] transition text-left cursor-pointer disabled:cursor-default ${
+                    className={`group relative flex flex-col rounded-xl border-[2.5px] overflow-hidden transition text-left cursor-pointer disabled:cursor-default ${
                       isSelected
-                        ? "bg-[#ffde00]/20 border-[#ffde00] shadow-[4px_4px_0_#000] -translate-y-0.5"
-                        : "bg-[#09122b]/90 border-black hover:border-amber-300/80 hover:bg-[#101e45] shadow-[3px_3px_0_#000]"
+                        ? "bg-[#1a1333] border-[#ffde00] shadow-[4px_4px_0_#000] -translate-y-0.5 ring-2 ring-[#ffde00]/60"
+                        : "bg-[#09122b]/95 border-black hover:border-amber-300/80 hover:bg-[#101e45] shadow-[3px_3px_0_#000]"
                     }`}
                   >
                     {/* Selected badge */}
@@ -371,7 +374,7 @@ export function GameLobby({
                     )}
                     {/* Box type tag */}
                     <span
-                      className={`absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded text-[8.5px] font-black uppercase border border-black ${
+                      className={`absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded text-[8.5px] font-black uppercase border border-black shadow-sm ${
                         box.meta.kind === "base"
                           ? "bg-[#e62429] text-white"
                           : box.meta.kind === "campaign"
@@ -381,18 +384,20 @@ export function GameLobby({
                     >
                       {kindLabel}
                     </span>
-                    {/* Official 3D Box Art */}
-                    <div className="w-full h-24 flex items-center justify-center rounded-lg bg-slate-950/70 p-1 overflow-hidden mb-1.5">
+                    {/* Official Flat Front Cover (Caràtula) */}
+                    <div className="w-full aspect-square bg-slate-950 overflow-hidden flex items-center justify-center">
                       <img
                         src={box.meta.boxImage}
                         alt={box.packName}
                         loading="lazy"
-                        className="max-h-full max-w-full object-contain drop-shadow-[0_4px_8px_rgba(0,0,0,0.85)] group-hover:scale-105 transition-transform duration-200"
+                        className={`w-full h-full group-hover:scale-105 transition-transform duration-200 ${
+                          isFlatCover ? "object-cover" : "object-contain p-1"
+                        }`}
                       />
                     </div>
-                    <div className="w-full">
+                    <div className="w-full px-2 py-1.5 border-t-2 border-black bg-[#09122b]">
                       <div
-                        className={`text-[11px] font-black leading-tight line-clamp-2 ${
+                        className={`text-[11px] font-black leading-tight line-clamp-1 ${
                           isSelected ? "text-[#ffde00]" : "text-white"
                         }`}
                       >
@@ -692,11 +697,11 @@ export function GameLobby({
           {/* Box + Villain + Main Scheme Preview */}
           {selectedVillain && activeBox && (
             <div className="flex flex-wrap items-center justify-center gap-3 pt-2 bg-slate-950/75 border-2 border-black rounded-xl p-3 shadow-[3px_3px_0_#000]">
-              <div className="flex flex-col items-center gap-1 max-w-[96px]">
+              <div className="flex flex-col items-center gap-1 max-w-[104px]">
                 <img
                   src={activeBox.meta.boxImage}
                   alt={activeBox.packName}
-                  className="h-24 w-24 object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.9)]"
+                  className="h-24 w-24 object-cover rounded-lg border-2 border-black shadow-[3px_3px_0_#000]"
                 />
                 <span className="text-[9px] font-black text-[#ffde00] text-center leading-tight line-clamp-2">
                   {activeBox.packName}
