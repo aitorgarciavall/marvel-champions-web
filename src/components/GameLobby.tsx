@@ -21,6 +21,9 @@ import {
   ChevronUp,
   Sliders,
   Package,
+  ArrowRight,
+  X,
+  Search,
 } from "lucide-react";
 import type {
   CustomSavedDeck,
@@ -80,6 +83,23 @@ export function GameLobby({
   const [campaignOpen, setCampaignOpen] = useState(false);
   const [boxFilter, setBoxFilter] = useState<"all" | "campaign" | "scenario">("all");
 
+  // 2-Step Scenario Wizard Modal state (Step 1: Villain + Difficulty -> Step 2: Modular Set)
+  const [modalPackCode, setModalPackCode] = useState<string | null>(null);
+  const [modalStep, setModalStep] = useState<1 | 2>(1);
+  const [draftVillainCode, setDraftVillainCode] = useState<string>(state.scenario.villainSetCode);
+  const [draftDifficulty, setDraftDifficulty] = useState<"standard" | "expert">(
+    state.scenario.difficulty
+  );
+  const [draftStandardSet, setDraftStandardSet] = useState<StandardSetCode>(
+    state.scenario.standardSetCode ?? "standard"
+  );
+  const [draftExpertSet, setDraftExpertSet] = useState<ExpertSetCode>(
+    state.scenario.expertSetCode ??
+      (state.scenario.difficulty === "expert" ? "expert" : "none")
+  );
+  const [draftModularCode, setDraftModularCode] = useState<string>(state.scenario.modularSetCode);
+  const [modularSearch, setModularSearch] = useState("");
+
   useEffect(() => {
     setCustomDecks(listCustomDecks());
   }, []);
@@ -120,8 +140,6 @@ export function GameLobby({
   }, [catalog.villains]);
 
   const activePackCode = selectedVillain?.packCode || "core";
-  const activeBox =
-    scenarioBoxes.find((b) => b.packCode === activePackCode) ?? scenarioBoxes[0];
 
   const visibleBoxes = useMemo(() => {
     if (boxFilter === "all") return scenarioBoxes;
@@ -131,24 +149,74 @@ export function GameLobby({
     return scenarioBoxes.filter((b) => b.meta.kind === "scenario");
   }, [scenarioBoxes, boxFilter]);
 
-  const boxModulars = useMemo(
-    () => catalog.modulars.filter((m) => m.packCode === activePackCode),
-    [catalog.modulars, activePackCode]
+  const modalBox = useMemo(
+    () => (modalPackCode ? scenarioBoxes.find((b) => b.packCode === modalPackCode) ?? null : null),
+    [modalPackCode, scenarioBoxes]
   );
 
-  const handleSelectBox = (packCode: string) => {
+  const modalBoxModulars = useMemo(
+    () => (modalPackCode ? catalog.modulars.filter((m) => m.packCode === modalPackCode) : []),
+    [catalog.modulars, modalPackCode]
+  );
+
+  const filteredAllModulars = useMemo(() => {
+    const q = modularSearch.trim().toLowerCase();
+    if (!q) return catalog.modulars;
+    return catalog.modulars.filter(
+      (m) => m.name.toLowerCase().includes(q) || m.packName.toLowerCase().includes(q)
+    );
+  }, [catalog.modulars, modularSearch]);
+
+  const draftVillainObj = useMemo(
+    () => catalog.villains.find((v) => v.setCode === draftVillainCode) ?? modalBox?.villains[0],
+    [catalog.villains, draftVillainCode, modalBox]
+  );
+
+  const draftModularObj = useMemo(
+    () => catalog.modulars.find((m) => m.setCode === draftModularCode) ?? catalog.modulars[0],
+    [catalog.modulars, draftModularCode]
+  );
+
+  const openBoxWizard = (packCode: string) => {
     if (!isHost) return;
     const box = scenarioBoxes.find((b) => b.packCode === packCode);
     if (!box || box.villains.length === 0) return;
-    const firstVillain = box.villains[0];
+
+    const sameBox = packCode === activePackCode;
+    const initialVillain = sameBox
+      ? state.scenario.villainSetCode
+      : box.villains[0].setCode;
     const matchingMod = catalog.modulars.find((m) => m.packCode === packCode);
+    const initialModular = sameBox
+      ? state.scenario.modularSetCode
+      : matchingMod?.setCode ?? state.scenario.modularSetCode;
+
+    setDraftVillainCode(initialVillain);
+    setDraftDifficulty(state.scenario.difficulty);
+    setDraftStandardSet(state.scenario.standardSetCode ?? "standard");
+    setDraftExpertSet(
+      state.scenario.expertSetCode ??
+        (state.scenario.difficulty === "expert" ? "expert" : "none")
+    );
+    setDraftModularCode(initialModular);
+    setModularSearch("");
+    setAdvancedOpen(false);
+    setModalStep(1);
+    setModalPackCode(packCode);
+  };
+
+  const confirmWizardScenario = () => {
     onDispatch({
       type: "UPDATE_SCENARIO",
       scenario: {
-        villainSetCode: firstVillain.setCode,
-        ...(matchingMod ? { modularSetCode: matchingMod.setCode } : {}),
+        villainSetCode: draftVillainCode,
+        difficulty: draftDifficulty,
+        standardSetCode: draftStandardSet,
+        expertSetCode: draftExpertSet,
+        modularSetCode: draftModularCode,
       },
     });
+    setModalPackCode(null);
   };
 
   const shareUrl =
@@ -292,449 +360,139 @@ export function GameLobby({
         </div>
       </div>
 
-      {/* Main Grid: Scenario + Players */}
+      {/* Main Grid: Scenario (Boxes Only!) + Players */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left: 3-Step Visual Scenario Selector (Caixa -> Vilà -> Modular) */}
-        <div className="comic-panel comic-villain-zone lg:col-span-6 rounded-2xl p-5 space-y-5">
+        {/* Left: Clean Box & Pack Cover Gallery (clicking opens 2-step wizard modal!) */}
+        <div className="comic-panel comic-villain-zone lg:col-span-6 rounded-2xl p-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-2xl text-[#ffde00] flex items-center gap-2">
-              <Swords className="w-5 h-5 text-[#ffde00]" /> Escenari del Vilà
+              <Package className="w-5 h-5 text-[#ffde00]" /> Caixes i Packs ({scenarioBoxes.length})
             </h2>
-            {!isHost && (
-              <span className="text-[11px] text-slate-300 font-bold">
-                Només l&apos;amfitrió pot canviar-lo
-              </span>
-            )}
-          </div>
-
-          {/* ===== PAS 1: TRIA LA CAIXA / EXPANSIÓ ===== */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#ffde00] text-black border-2 border-black text-xs font-black shadow-[2px_2px_0_#000]">
-                  1
-                </span>
-                <span className="text-xs font-black uppercase tracking-wider text-white flex items-center gap-1.5">
-                  <Package className="w-3.5 h-3.5 text-[#ffde00]" /> Tria la Caixa o Pack ({scenarioBoxes.length})
-                </span>
-              </div>
-              <div className="flex items-center gap-1">
-                {(
-                  [
-                    { id: "all", label: "Totes" },
-                    { id: "campaign", label: "Caixes" },
-                    { id: "scenario", label: "Packs" },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setBoxFilter(tab.id)}
-                    className={`px-2 py-0.5 rounded text-[10px] font-black uppercase cursor-pointer border-2 border-black transition ${
-                      boxFilter === tab.id
-                        ? "bg-[#ffde00] text-black shadow-[2px_2px_0_#000]"
-                        : "bg-slate-950/80 text-slate-300 hover:bg-slate-900"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-[360px] overflow-y-auto pr-1 pt-0.5 pb-1">
-              {visibleBoxes.map((box) => {
-                const isSelected = box.packCode === activePackCode;
-                const kindLabel =
-                  box.meta.kind === "base"
-                    ? "Bàsica"
-                    : box.meta.kind === "campaign"
-                    ? "Campanya"
-                    : "Pack";
-                const isFlatCover = !["cw", "fne", "gob", "twc", "toafk", "hood", "tt"].includes(
-                  box.packCode
-                );
-                return (
-                  <button
-                    key={box.packCode}
-                    type="button"
-                    disabled={!isHost}
-                    onClick={() => handleSelectBox(box.packCode)}
-                    className={`group relative flex flex-col rounded-xl border-[2.5px] overflow-hidden transition text-left cursor-pointer disabled:cursor-default ${
-                      isSelected
-                        ? "bg-[#1a1333] border-[#ffde00] shadow-[4px_4px_0_#000] -translate-y-0.5 ring-2 ring-[#ffde00]/60"
-                        : "bg-[#09122b]/95 border-black hover:border-amber-300/80 hover:bg-[#101e45] shadow-[3px_3px_0_#000]"
-                    }`}
-                  >
-                    {/* Selected badge */}
-                    {isSelected && (
-                      <span className="absolute top-1.5 right-1.5 z-10 w-5 h-5 rounded-full bg-[#ffde00] border-2 border-black flex items-center justify-center text-black shadow">
-                        <Check className="w-3 h-3 stroke-[3]" />
-                      </span>
-                    )}
-                    {/* Box type tag */}
-                    <span
-                      className={`absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded text-[8.5px] font-black uppercase border border-black shadow-sm ${
-                        box.meta.kind === "base"
-                          ? "bg-[#e62429] text-white"
-                          : box.meta.kind === "campaign"
-                          ? "bg-[#1565ff] text-white"
-                          : "bg-purple-600 text-white"
-                      }`}
-                    >
-                      {kindLabel}
-                    </span>
-                    {/* Official Flat Front Cover (Caràtula) */}
-                    <div className="w-full aspect-square bg-slate-950 overflow-hidden flex items-center justify-center">
-                      <img
-                        src={box.meta.boxImage}
-                        alt={box.packName}
-                        loading="lazy"
-                        className={`w-full h-full group-hover:scale-105 transition-transform duration-200 ${
-                          isFlatCover ? "object-cover" : "object-contain p-1"
-                        }`}
-                      />
-                    </div>
-                    <div className="w-full px-2 py-1.5 border-t-2 border-black bg-[#09122b]">
-                      <div
-                        className={`text-[11px] font-black leading-tight line-clamp-1 ${
-                          isSelected ? "text-[#ffde00]" : "text-white"
-                        }`}
-                      >
-                        {box.packName}
-                      </div>
-                      <div className="text-[9.5px] font-bold text-slate-300 mt-0.5">
-                        {box.villains.length}{" "}
-                        {box.villains.length === 1 ? "vilà" : "vilans"}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* ===== PAS 2: TRIA EL VILÀ D'AQUESTA CAIXA ===== */}
-          {activeBox && (
-            <div className="space-y-2.5 pt-1 border-t-2 border-black/50">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#e62429] text-white border-2 border-black text-xs font-black shadow-[2px_2px_0_#000] shrink-0">
-                    2
-                  </span>
-                  <span className="text-xs font-black uppercase tracking-wider text-white truncate">
-                    Tria el Vilà — <span className="text-[#ffde00]">{activeBox.packName}</span>
-                  </span>
-                </div>
-                <span className="text-[10px] font-black text-slate-300 shrink-0">
-                  {activeBox.villains.length} {activeBox.villains.length === 1 ? "escenari" : "escenaris"}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {activeBox.villains.map((v) => {
-                  const active = state.scenario.villainSetCode === v.setCode;
-                  const img = getCardImageUrl(v.stages[0]);
-                  return (
-                    <button
-                      key={v.setCode}
-                      type="button"
-                      disabled={!isHost}
-                      onClick={() =>
-                        onDispatch({
-                          type: "UPDATE_SCENARIO",
-                          scenario: { villainSetCode: v.setCode },
-                        })
-                      }
-                      className={`group flex flex-col rounded-xl border-[2.5px] overflow-hidden text-left transition cursor-pointer disabled:cursor-default ${
-                        active
-                          ? "bg-red-700/35 border-[#ffde00] shadow-[4px_4px_0_#000] -translate-y-0.5"
-                          : "bg-[#09122b]/90 border-black hover:border-red-400 shadow-[2px_2px_0_#000]"
-                      }`}
-                    >
-                      <div className="relative w-full h-20 bg-slate-950 overflow-hidden">
-                        {img ? (
-                          <img
-                            src={img}
-                            alt={v.name}
-                            referrerPolicy="no-referrer"
-                            loading="lazy"
-                            className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-200"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center text-xs font-black text-red-300 p-2 text-center">
-                            {v.name}
-                          </div>
-                        )}
-                        {active && (
-                          <span className="absolute top-1 right-1 w-5 h-5 rounded-full bg-[#ffde00] border-2 border-black flex items-center justify-center text-black">
-                            <Check className="w-3 h-3 stroke-[3]" />
-                          </span>
-                        )}
-                        {v.isMultiVillain && (
-                          <span className="absolute bottom-1 left-1 px-1 py-0.5 rounded bg-rose-600/95 border border-black text-[8px] font-black text-white uppercase">
-                            Multi-Vilà
-                          </span>
-                        )}
-                        {v.isLeader && (
-                          <span className="absolute bottom-1 left-1 px-1 py-0.5 rounded bg-indigo-600/95 border border-black text-[8px] font-black text-white uppercase">
-                            Civil War
-                          </span>
-                        )}
-                      </div>
-                      <div className="p-2">
-                        <div
-                          className={`text-xs font-black leading-tight truncate ${
-                            active ? "text-[#ffde00]" : "text-white"
-                          }`}
-                        >
-                          {v.name}
-                        </div>
-                        <div className="text-[10px] font-bold text-slate-300 mt-0.5">
-                          {v.stages.length} fases · {v.encounterCount} cartes
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {(selectedVillain?.isMultiVillain || selectedVillain?.isLeader) && (
-                <div className="flex flex-wrap gap-1.5 pt-0.5">
-                  {selectedVillain.isMultiVillain && (
-                    <span className="px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/50 text-[10px] font-bold text-rose-200">
-                      ⚔️ Escenari Multi-Vilà simultani
-                    </span>
-                  )}
-                  {selectedVillain.isLeader && (
-                    <span className="px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/50 text-[10px] font-bold text-indigo-200">
-                      🛡️ Líder de Civil War (recomanat Estàndard PvP)
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Difficulty */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-bold uppercase tracking-wider text-slate-300">
-              Dificultat
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {(["standard", "expert"] as const).map((diff) => (
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  { id: "all", label: "Totes" },
+                  { id: "campaign", label: "Caixes" },
+                  { id: "scenario", label: "Packs" },
+                ] as const
+              ).map((tab) => (
                 <button
-                  key={diff}
-                  disabled={!isHost}
-                  onClick={() =>
-                    onDispatch({
-                      type: "UPDATE_SCENARIO",
-                      scenario: {
-                        difficulty: diff,
-                        expertSetCode: diff === "expert" ? state.scenario.expertSetCode && state.scenario.expertSetCode !== "none" ? state.scenario.expertSetCode : "expert" : "none",
-                      },
-                    })
-                  }
-                  className={`py-2 px-3 rounded-xl border text-xs font-bold transition cursor-pointer disabled:cursor-default ${
-                    state.scenario.difficulty === diff
-                      ? diff === "expert"
-                        ? "bg-amber-500/20 border-amber-400 text-amber-200"
-                        : "bg-sky-500/20 border-sky-400 text-sky-200"
-                      : "bg-slate-950/60 border-slate-800 text-slate-400 hover:border-slate-700"
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setBoxFilter(tab.id)}
+                  className={`px-2.5 py-1 rounded text-[10px] font-black uppercase cursor-pointer border-2 border-black transition ${
+                    boxFilter === tab.id
+                      ? "bg-[#ffde00] text-black shadow-[2px_2px_0_#000]"
+                      : "bg-slate-950/80 text-slate-300 hover:bg-slate-900"
                   }`}
                 >
-                  {diff === "standard" ? "Estàndard (Fases I-II)" : "Expert (Fases II-III + Set Expert)"}
+                  {tab.label}
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Collapsible Advanced Expansion Options (Zero Soroll!) */}
-          <div className="rounded-xl border border-slate-800 bg-slate-950/50 overflow-hidden">
+          {/* Slim active scenario indicator (clickable to re-configure current box!) */}
+          {selectedVillain && (
             <button
               type="button"
-              onClick={() => setAdvancedOpen((v) => !v)}
-              className="w-full px-3 py-2 flex items-center justify-between text-xs font-bold text-slate-300 hover:text-white cursor-pointer"
+              disabled={!isHost}
+              onClick={() => openBoxWizard(activePackCode)}
+              className="w-full flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#09122b]/90 border-2 border-black hover:border-[#ffde00] text-left transition cursor-pointer disabled:cursor-default shadow-[2px_2px_0_#000]"
+              title={isHost ? "Clica per canviar el vilà, dificultat o conjunt modular" : undefined}
             >
-              <span className="flex items-center gap-1.5">
-                <Sliders className="w-3.5 h-3.5 text-sky-400" />
-                Opcions avançades d&apos;expansió (Estàndard I–III / Expert I–II)
-              </span>
-              {advancedOpen ? (
-                <ChevronUp className="w-4 h-4 text-slate-400" />
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <Swords className="w-3.5 h-3.5 text-[#ffde00] shrink-0" />
+                <span className="font-black text-[#ffde00]">{selectedVillain.name}</span>
+                <span className="text-slate-400">·</span>
+                <span className="font-bold text-sky-300">
+                  {state.scenario.difficulty === "expert" ? "Expert" : "Estàndard"}
+                </span>
+                {selectedModular && (
+                  <>
+                    <span className="text-slate-400">·</span>
+                    <span className="font-bold text-amber-300">{selectedModular.name}</span>
+                  </>
+                )}
+              </div>
+              {isHost ? (
+                <span className="text-[10px] font-black uppercase text-[#ffde00]">
+                  Configurar →
+                </span>
               ) : (
-                <ChevronDown className="w-4 h-4 text-slate-400" />
+                <span className="text-[10px] text-slate-400 font-bold">Només amfitrió</span>
               )}
             </button>
-            {advancedOpen && (
-              <div className="px-3 pb-3 pt-1 space-y-2.5 border-t border-slate-800/80">
-                <div className="space-y-1">
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    Conjunt Estàndard
-                  </label>
-                  <select
-                    disabled={!isHost}
-                    value={state.scenario.standardSetCode ?? "standard"}
-                    onChange={(e) =>
-                      onDispatch({
-                        type: "UPDATE_SCENARIO",
-                        scenario: { standardSetCode: e.target.value as StandardSetCode },
-                      })
-                    }
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white disabled:opacity-60"
-                  >
-                    {STANDARD_SET_OPTIONS.map((opt) => (
-                      <option key={opt.code} value={opt.code}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    Conjunt Expert
-                  </label>
-                  <select
-                    disabled={!isHost}
-                    value={
-                      state.scenario.expertSetCode ??
-                      (state.scenario.difficulty === "expert" ? "expert" : "none")
-                    }
-                    onChange={(e) => {
-                      const val = e.target.value as ExpertSetCode;
-                      onDispatch({
-                        type: "UPDATE_SCENARIO",
-                        scenario: {
-                          expertSetCode: val,
-                          difficulty: val === "none" ? "standard" : "expert",
-                        },
-                      });
-                    }}
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white disabled:opacity-60"
-                  >
-                    {EXPERT_SET_OPTIONS.map((opt) => (
-                      <option key={opt.code} value={opt.code}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* ===== PAS 3: TRIA EL CONJUNT MODULAR ===== */}
-          <div className="space-y-2.5 pt-1 border-t-2 border-black/50">
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-amber-400 text-black border-2 border-black text-xs font-black shadow-[2px_2px_0_#000] shrink-0">
-                3
-              </span>
-              <span className="text-xs font-black uppercase tracking-wider text-white">
-                Tria el Conjunt Modular d&apos;Encontres
-              </span>
-            </div>
-
-            {/* Quick Thematic Modulars from the selected Box */}
-            {boxModulars.length > 0 && (
-              <div className="space-y-1">
-                <div className="text-[10px] font-black uppercase tracking-wider text-amber-200">
-                  Recomanats de «{activeBox?.packName}»:
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {boxModulars.map((m) => {
-                    const isModActive = state.scenario.modularSetCode === m.setCode;
-                    return (
-                      <button
-                        key={m.setCode}
-                        type="button"
-                        disabled={!isHost}
-                        onClick={() =>
-                          onDispatch({
-                            type: "UPDATE_SCENARIO",
-                            scenario: { modularSetCode: m.setCode },
-                          })
-                        }
-                        className={`px-2.5 py-1 rounded-lg border-2 text-[11px] font-black transition cursor-pointer disabled:cursor-default ${
-                          isModActive
-                            ? "bg-[#ffde00] border-black text-black shadow-[2px_2px_0_#000]"
-                            : "bg-[#09122b] border-black text-amber-100 hover:border-amber-400"
-                        }`}
-                      >
-                        {isModActive ? "✓ " : ""}
-                        {m.name} ({m.cardCount})
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Full Catalog Modular Selector (any expansion!) */}
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
-                O tria qualsevol modular del catàleg ({catalog.modulars.length}):
-              </label>
-              <select
-                disabled={!isHost}
-                value={state.scenario.modularSetCode}
-                onChange={(e) =>
-                  onDispatch({
-                    type: "UPDATE_SCENARIO",
-                    scenario: { modularSetCode: e.target.value },
-                  })
-                }
-                className="w-full px-3 py-2 rounded-xl bg-slate-950 border-2 border-black text-sm text-white focus:outline-none focus:border-[#ffde00] disabled:opacity-60"
-              >
-                {catalog.modulars.map((m) => (
-                  <option key={m.setCode} value={m.setCode}>
-                    {m.name} — {m.packName} ({m.cardCount} cartes)
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {/* Box + Villain + Main Scheme Preview */}
-          {selectedVillain && activeBox && (
-            <div className="flex flex-wrap items-center justify-center gap-3 pt-2 bg-slate-950/75 border-2 border-black rounded-xl p-3 shadow-[3px_3px_0_#000]">
-              <div className="flex flex-col items-center gap-1 max-w-[104px]">
-                <img
-                  src={activeBox.meta.boxImage}
-                  alt={activeBox.packName}
-                  className="h-24 w-24 object-cover rounded-lg border-2 border-black shadow-[3px_3px_0_#000]"
-                />
-                <span className="text-[9px] font-black text-[#ffde00] text-center leading-tight line-clamp-2">
-                  {activeBox.packName}
-                </span>
-              </div>
-              <CardVisual card={selectedVillain.stages[0]} size="sm" />
-              <CardVisual card={selectedVillain.mainSchemes[0]} size="sm" landscape />
-            </div>
           )}
 
-          {selectedModular && (
-            <p className="text-xs text-slate-300">
-              El maço d&apos;encontres inclourà automàticament:{" "}
-              <strong className="text-white">{selectedVillain?.name}</strong> +{" "}
-              <strong className="text-white">
-                {STANDARD_SET_OPTIONS.find(
-                  (o) => o.code === (state.scenario.standardSetCode ?? "standard")
-                )?.label.split(" (")[0] ?? "Estàndard I"}
-              </strong>
-              {(state.scenario.expertSetCode ??
-                (state.scenario.difficulty === "expert" ? "expert" : "none")) !== "none"
-                ? ` + ${
-                    EXPERT_SET_OPTIONS.find(
-                      (o) =>
-                        o.code ===
-                        (state.scenario.expertSetCode ??
-                          (state.scenario.difficulty === "expert" ? "expert" : "none"))
-                    )?.label.split(" (")[0] ?? "Expert I"
-                  }`
-                : ""}{" "}
-              + <strong className="text-[#ffde00]">{selectedModular.name}</strong> + obligacions dels herois.
-            </p>
-          )}
+          {/* ONLY Boxes & Packs Cover Grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-[640px] overflow-y-auto pr-1 pt-0.5 pb-1">
+            {visibleBoxes.map((box) => {
+              const isSelected = box.packCode === activePackCode;
+              const kindLabel =
+                box.meta.kind === "base"
+                  ? "Bàsica"
+                  : box.meta.kind === "campaign"
+                  ? "Campanya"
+                  : "Pack";
+              const isFlatCover = !["cw", "fne", "gob", "twc", "toafk", "hood", "tt"].includes(
+                box.packCode
+              );
+              return (
+                <button
+                  key={box.packCode}
+                  type="button"
+                  disabled={!isHost}
+                  onClick={() => openBoxWizard(box.packCode)}
+                  className={`group relative flex flex-col rounded-xl border-[2.5px] overflow-hidden transition text-left cursor-pointer disabled:cursor-default ${
+                    isSelected
+                      ? "bg-[#1a1333] border-[#ffde00] shadow-[4px_4px_0_#000] -translate-y-0.5 ring-2 ring-[#ffde00]/60"
+                      : "bg-[#09122b]/95 border-black hover:border-amber-300/80 hover:bg-[#101e45] shadow-[3px_3px_0_#000]"
+                  }`}
+                >
+                  {isSelected && (
+                    <span className="absolute top-1.5 right-1.5 z-10 w-5 h-5 rounded-full bg-[#ffde00] border-2 border-black flex items-center justify-center text-black shadow">
+                      <Check className="w-3 h-3 stroke-[3]" />
+                    </span>
+                  )}
+                  <span
+                    className={`absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded text-[8.5px] font-black uppercase border border-black shadow-sm ${
+                      box.meta.kind === "base"
+                        ? "bg-[#e62429] text-white"
+                        : box.meta.kind === "campaign"
+                        ? "bg-[#1565ff] text-white"
+                        : "bg-purple-600 text-white"
+                    }`}
+                  >
+                    {kindLabel}
+                  </span>
+                  <div className="w-full aspect-square bg-slate-950 overflow-hidden flex items-center justify-center">
+                    <img
+                      src={box.meta.boxImage}
+                      alt={box.packName}
+                      loading="lazy"
+                      className={`w-full h-full group-hover:scale-105 transition-transform duration-200 ${
+                        isFlatCover ? "object-cover" : "object-contain p-1"
+                      }`}
+                    />
+                  </div>
+                  <div className="w-full px-2 py-1.5 border-t-2 border-black bg-[#09122b]">
+                    <div
+                      className={`text-[11px] font-black leading-tight line-clamp-1 ${
+                        isSelected ? "text-[#ffde00]" : "text-white"
+                      }`}
+                    >
+                      {box.packName}
+                    </div>
+                    <div className="text-[9.5px] font-bold text-slate-300 mt-0.5">
+                      {box.villains.length}{" "}
+                      {box.villains.length === 1 ? "vilà" : "vilans"}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Right: Players & Decks */}
@@ -979,6 +737,399 @@ export function GameLobby({
           </div>
         </div>
       </div>
+
+      {/* ===== 2-STEP SCENARIO WIZARD MODAL (Step 1: Villain + Difficulty -> Step 2: Modular) ===== */}
+      {modalBox && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setModalPackCode(null)}
+        >
+          <div
+            className="comic-panel comic-villain-zone max-w-3xl w-full rounded-2xl overflow-hidden flex flex-col max-h-[90vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="flex items-center justify-between gap-3 px-5 py-3.5 bg-[#09122b] border-b-[3px] border-black">
+              <div className="flex items-center gap-3 min-w-0">
+                <img
+                  src={modalBox.meta.boxImage}
+                  alt={modalBox.packName}
+                  className="w-12 h-12 rounded-lg object-cover border-2 border-black shadow-[2px_2px_0_#000] shrink-0"
+                />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-[#ffde00] text-black border border-black text-[10px] font-black uppercase">
+                      Pas {modalStep} de 2
+                    </span>
+                    <span className="text-[11px] font-bold text-slate-300 truncate">
+                      {modalStep === 1 ? "Tria el Vilà i la Dificultat" : "Tria el Conjunt Modular"}
+                    </span>
+                  </div>
+                  <h3 className="text-xl text-[#ffde00] leading-tight truncate mt-0.5">
+                    {modalBox.packName}
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalPackCode(null)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                title="Tancar"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-5 overflow-y-auto space-y-5 flex-1">
+              {modalStep === 1 ? (
+                <>
+                  {/* Villain Grid for this Box */}
+                  <div className="space-y-2">
+                    <div className="text-xs font-black uppercase tracking-wider text-white flex items-center gap-1.5">
+                      <Swords className="w-4 h-4 text-[#ffde00]" /> Vilans disponibles ({modalBox.villains.length})
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                      {modalBox.villains.map((v) => {
+                        const active = draftVillainCode === v.setCode;
+                        const img = getCardImageUrl(v.stages[0]);
+                        return (
+                          <button
+                            key={v.setCode}
+                            type="button"
+                            onClick={() => setDraftVillainCode(v.setCode)}
+                            className={`group flex flex-col rounded-xl border-[2.5px] overflow-hidden text-left transition cursor-pointer ${
+                              active
+                                ? "bg-red-700/40 border-[#ffde00] shadow-[4px_4px_0_#000] -translate-y-0.5 ring-2 ring-[#ffde00]/60"
+                                : "bg-[#09122b]/95 border-black hover:border-red-400 shadow-[2px_2px_0_#000]"
+                            }`}
+                          >
+                            <div className="relative w-full h-24 bg-slate-950 overflow-hidden">
+                              {img ? (
+                                <img
+                                  src={img}
+                                  alt={v.name}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-200"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center text-xs font-black text-red-300 p-2 text-center">
+                                  {v.name}
+                                </div>
+                              )}
+                              {active && (
+                                <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-[#ffde00] border-2 border-black flex items-center justify-center text-black">
+                                  <Check className="w-3 h-3 stroke-[3]" />
+                                </span>
+                              )}
+                              {v.isMultiVillain && (
+                                <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-rose-600/95 border border-black text-[8px] font-black text-white uppercase">
+                                  Multi-Vilà
+                                </span>
+                              )}
+                              {v.isLeader && (
+                                <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-indigo-600/95 border border-black text-[8px] font-black text-white uppercase">
+                                  Civil War
+                                </span>
+                              )}
+                            </div>
+                            <div className="p-2 bg-[#09122b] border-t-2 border-black">
+                              <div
+                                className={`text-xs font-black leading-tight truncate ${
+                                  active ? "text-[#ffde00]" : "text-white"
+                                }`}
+                              >
+                                {v.name}
+                              </div>
+                              <div className="text-[10px] font-bold text-slate-300 mt-0.5">
+                                {v.stages.length} fases · {v.encounterCount} cartes
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Villain & Main Scheme Card Preview */}
+                  {draftVillainObj && (
+                    <div className="flex flex-wrap items-center justify-center gap-4 bg-[#09122b]/85 border-2 border-black rounded-xl p-3 shadow-[3px_3px_0_#000]">
+                      <CardVisual card={draftVillainObj.stages[0]} size="sm" />
+                      <CardVisual card={draftVillainObj.mainSchemes[0]} size="sm" landscape />
+                    </div>
+                  )}
+
+                  {/* Difficulty */}
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-black uppercase tracking-wider text-white">
+                      Dificultat
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {(["standard", "expert"] as const).map((diff) => {
+                        const sel = draftDifficulty === diff;
+                        return (
+                          <button
+                            key={diff}
+                            type="button"
+                            onClick={() => {
+                              setDraftDifficulty(diff);
+                              setDraftExpertSet(
+                                diff === "expert"
+                                  ? draftExpertSet !== "none"
+                                    ? draftExpertSet
+                                    : "expert"
+                                  : "none"
+                              );
+                            }}
+                            className={`py-2.5 px-3 rounded-xl border-2 text-xs font-black transition cursor-pointer ${
+                              sel
+                                ? diff === "expert"
+                                  ? "bg-[#ffde00] border-black text-black shadow-[3px_3px_0_#000]"
+                                  : "bg-[#1565ff] border-black text-white shadow-[3px_3px_0_#000]"
+                                : "bg-[#09122b] border-black text-slate-300 hover:border-slate-500"
+                            }`}
+                          >
+                            {diff === "standard"
+                              ? "🛡️ Estàndard (Fases I–II)"
+                              : "🔥 Expert (Fases II–III + Set Expert)"}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Collapsible Advanced Standard/Expert Sets */}
+                  <div className="rounded-xl border-2 border-black bg-[#09122b]/85 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setAdvancedOpen((v) => !v)}
+                      className="w-full px-3 py-2 flex items-center justify-between text-xs font-bold text-slate-200 hover:text-white cursor-pointer"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <Sliders className="w-3.5 h-3.5 text-sky-400" />
+                        Opcions avançades (Estàndard I–III / Expert I–II)
+                      </span>
+                      {advancedOpen ? (
+                        <ChevronUp className="w-4 h-4 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-slate-400" />
+                      )}
+                    </button>
+                    {advancedOpen && (
+                      <div className="px-3 pb-3 pt-2 grid grid-cols-1 sm:grid-cols-2 gap-2.5 border-t border-slate-800">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold uppercase text-slate-400">
+                            Conjunt Estàndard
+                          </label>
+                          <select
+                            value={draftStandardSet}
+                            onChange={(e) => setDraftStandardSet(e.target.value as StandardSetCode)}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                          >
+                            {STANDARD_SET_OPTIONS.map((opt) => (
+                              <option key={opt.code} value={opt.code}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold uppercase text-slate-400">
+                            Conjunt Expert
+                          </label>
+                          <select
+                            value={draftExpertSet}
+                            onChange={(e) => {
+                              const val = e.target.value as ExpertSetCode;
+                              setDraftExpertSet(val);
+                              setDraftDifficulty(val === "none" ? "standard" : "expert");
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                          >
+                            {EXPERT_SET_OPTIONS.map((opt) => (
+                              <option key={opt.code} value={opt.code}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* Step 2 Summary Pill */}
+                  <div className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl bg-[#09122b] border-2 border-black text-xs">
+                    <span className="font-black text-[#ffde00]">{draftVillainObj?.name}</span>
+                    <span className="text-slate-400">·</span>
+                    <span className="font-bold text-sky-300">
+                      {draftDifficulty === "expert" ? "🔥 Expert" : "🛡️ Estàndard"}
+                    </span>
+                    <span className="text-slate-400">·</span>
+                    <span className="font-bold text-slate-300">{modalBox.packName}</span>
+                  </div>
+
+                  {/* Recommended Modulars from this Box */}
+                  {modalBoxModulars.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-xs font-black uppercase tracking-wider text-[#ffde00]">
+                        Recomanats de «{modalBox.packName}» ({modalBoxModulars.length}):
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {modalBoxModulars.map((m) => {
+                          const active = draftModularCode === m.setCode;
+                          return (
+                            <button
+                              key={m.setCode}
+                              type="button"
+                              onClick={() => setDraftModularCode(m.setCode)}
+                              className={`p-2.5 rounded-xl border-2 text-left transition cursor-pointer ${
+                                active
+                                  ? "bg-[#ffde00] border-black text-black shadow-[3px_3px_0_#000]"
+                                  : "bg-[#09122b] border-black text-white hover:border-[#ffde00]"
+                              }`}
+                            >
+                              <div className="text-xs font-black leading-tight">
+                                {active ? "✓ " : ""}
+                                {m.name}
+                              </div>
+                              <div
+                                className={`text-[10px] font-bold mt-0.5 ${
+                                  active ? "text-black/75" : "text-slate-400"
+                                }`}
+                              >
+                                {m.cardCount} cartes
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* All Modular Sets in the Catalog with Search */}
+                  <div className="space-y-2 pt-1 border-t-2 border-black/50">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-black uppercase tracking-wider text-white">
+                        Tots els Conjunts Modulars ({filteredAllModulars.length})
+                      </span>
+                      <div className="relative flex-1 max-w-xs">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={modularSearch}
+                          onChange={(e) => setModularSearch(e.target.value)}
+                          placeholder="Cercar modular o caixa..."
+                          className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-[#09122b] border-2 border-black text-xs text-white placeholder-slate-400 focus:outline-none focus:border-[#ffde00]"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-56 overflow-y-auto pr-1">
+                      {filteredAllModulars.map((m) => {
+                        const active = draftModularCode === m.setCode;
+                        return (
+                          <button
+                            key={m.setCode}
+                            type="button"
+                            onClick={() => setDraftModularCode(m.setCode)}
+                            className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border-2 text-left transition cursor-pointer ${
+                              active
+                                ? "bg-[#ffde00] border-black text-black shadow-[2px_2px_0_#000]"
+                                : "bg-[#09122b]/90 border-black text-slate-100 hover:border-amber-400"
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-black truncate">
+                                {active ? "✓ " : ""}
+                                {m.name}
+                              </div>
+                              <div
+                                className={`text-[10px] truncate ${
+                                  active ? "text-black/75 font-bold" : "text-slate-400"
+                                }`}
+                              >
+                                {m.packName}
+                              </div>
+                            </div>
+                            <span
+                              className={`text-[10px] font-black shrink-0 ${
+                                active ? "text-black" : "text-amber-300"
+                              }`}
+                            >
+                              {m.cardCount} c.
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Final Encounter Deck Composition Summary */}
+                  {draftModularObj && (
+                    <div className="rounded-xl bg-[#09122b] border-2 border-black px-3 py-2 text-xs text-slate-200">
+                      El maço d&apos;encontres inclourà:{" "}
+                      <strong className="text-white">{draftVillainObj?.name}</strong> +{" "}
+                      <strong className="text-white">
+                        {STANDARD_SET_OPTIONS.find((o) => o.code === draftStandardSet)?.label.split(
+                          " ("
+                        )[0] ?? "Estàndard I"}
+                      </strong>
+                      {draftExpertSet !== "none"
+                        ? ` + ${
+                            EXPERT_SET_OPTIONS.find((o) => o.code === draftExpertSet)?.label.split(
+                              " ("
+                            )[0] ?? "Expert I"
+                          }`
+                        : ""}{" "}
+                      + <strong className="text-[#ffde00]">{draftModularObj.name}</strong> + obligacions.
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="flex items-center justify-between gap-2 px-5 py-3.5 bg-[#09122b] border-t-[3px] border-black">
+              {modalStep === 1 ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setModalPackCode(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border-2 border-black text-xs font-black text-slate-200 cursor-pointer"
+                  >
+                    Cancel·lar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModalStep(2)}
+                    className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#ffde00] hover:bg-[#ffe838] border-2 border-black text-black text-xs font-black cursor-pointer shadow-[3px_3px_0_#000]"
+                  >
+                    Següent: Conjunt Modular <ArrowRight className="w-4 h-4" />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setModalStep(1)}
+                    className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border-2 border-black text-xs font-black text-slate-200 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-4 h-4" /> Enrere
+                  </button>
+                  <button
+                    type="button"
+                    onClick={confirmWizardScenario}
+                    className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#16c963] hover:bg-[#22df74] border-2 border-black text-black text-xs font-black cursor-pointer shadow-[3px_3px_0_#000]"
+                  >
+                    <Check className="w-4 h-4 stroke-[3]" /> Confirmar Escenari
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <CampaignLogModal
         open={campaignOpen}
