@@ -82,6 +82,8 @@ export function GameLobby({
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [campaignOpen, setCampaignOpen] = useState(false);
   const [boxFilter, setBoxFilter] = useState<"all" | "campaign" | "scenario">("all");
+  // Host starts picking from the Boxes & Packs gallery; once confirmed, panel transforms into "Escenari"!
+  const [scenarioConfirmed, setScenarioConfirmed] = useState(!isHost);
 
   // 2-Step Scenario Wizard Modal state (Step 1: Villain + Difficulty -> Step 2: Modular Set)
   const [modalPackCode, setModalPackCode] = useState<string | null>(null);
@@ -140,6 +142,8 @@ export function GameLobby({
   }, [catalog.villains]);
 
   const activePackCode = selectedVillain?.packCode || "core";
+  const activeBox =
+    scenarioBoxes.find((b) => b.packCode === activePackCode) ?? scenarioBoxes[0];
 
   const visibleBoxes = useMemo(() => {
     if (boxFilter === "all") return scenarioBoxes;
@@ -217,6 +221,7 @@ export function GameLobby({
       },
     });
     setModalPackCode(null);
+    setScenarioConfirmed(true);
   };
 
   const shareUrl =
@@ -360,139 +365,245 @@ export function GameLobby({
         </div>
       </div>
 
-      {/* Main Grid: Scenario (Boxes Only!) + Players */}
+      {/* Main Grid: Scenario (Boxes Gallery OR Confirmed Escenari Showcase) + Players */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left: Clean Box & Pack Cover Gallery (clicking opens 2-step wizard modal!) */}
-        <div className="comic-panel comic-villain-zone lg:col-span-6 rounded-2xl p-5 space-y-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-2xl text-[#ffde00] flex items-center gap-2">
-              <Package className="w-5 h-5 text-[#ffde00]" /> Caixes i Packs ({scenarioBoxes.length})
-            </h2>
-            <div className="flex items-center gap-1">
-              {(
-                [
-                  { id: "all", label: "Totes" },
-                  { id: "campaign", label: "Caixes" },
-                  { id: "scenario", label: "Packs" },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setBoxFilter(tab.id)}
-                  className={`px-2.5 py-1 rounded text-[10px] font-black uppercase cursor-pointer border-2 border-black transition ${
-                    boxFilter === tab.id
-                      ? "bg-[#ffde00] text-black shadow-[2px_2px_0_#000]"
-                      : "bg-slate-950/80 text-slate-300 hover:bg-slate-900"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Slim active scenario indicator (clickable to re-configure current box!) */}
-          {selectedVillain && (
-            <button
-              type="button"
-              disabled={!isHost}
-              onClick={() => openBoxWizard(activePackCode)}
-              className="w-full flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#09122b]/90 border-2 border-black hover:border-[#ffde00] text-left transition cursor-pointer disabled:cursor-default shadow-[2px_2px_0_#000]"
-              title={isHost ? "Clica per canviar el vilà, dificultat o conjunt modular" : undefined}
-            >
-              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                <Swords className="w-3.5 h-3.5 text-[#ffde00] shrink-0" />
-                <span className="font-black text-[#ffde00]">{selectedVillain.name}</span>
-                <span className="text-slate-400">·</span>
-                <span className="font-bold text-sky-300">
-                  {state.scenario.difficulty === "expert" ? "Expert" : "Estàndard"}
-                </span>
-                {selectedModular && (
-                  <>
-                    <span className="text-slate-400">·</span>
-                    <span className="font-bold text-amber-300">{selectedModular.name}</span>
-                  </>
+        {/* Left: Transforms from "Caixes i Packs" -> "Escenari" once confirmed! */}
+        <div className="comic-panel comic-villain-zone lg:col-span-6 rounded-2xl p-5 space-y-4">
+          {scenarioConfirmed && selectedVillain && activeBox ? (
+            /* ===== CONFIRMED SCENARIO SHOWCASE ("Escenari") ===== */
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-2xl text-[#ffde00] flex items-center gap-2">
+                  <Swords className="w-5 h-5 text-[#ffde00]" /> Escenari
+                </h2>
+                {isHost && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openBoxWizard(activePackCode)}
+                      className="px-2.5 py-1 rounded-lg bg-[#09122b] hover:bg-slate-800 border-2 border-black text-[11px] font-black text-[#ffde00] cursor-pointer shadow-[2px_2px_0_#000]"
+                    >
+                      ✏️ Editar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setScenarioConfirmed(false)}
+                      className="px-2.5 py-1 rounded-lg bg-[#ffde00] hover:bg-[#ffe838] border-2 border-black text-[11px] font-black text-black cursor-pointer shadow-[2px_2px_0_#000]"
+                    >
+                      🔄 Canviar Caixa
+                    </button>
+                  </div>
                 )}
               </div>
-              {isHost ? (
-                <span className="text-[10px] font-black uppercase text-[#ffde00]">
-                  Configurar →
-                </span>
-              ) : (
-                <span className="text-[10px] text-slate-400 font-bold">Només amfitrió</span>
-              )}
-            </button>
-          )}
 
-          {/* ONLY Boxes & Packs Cover Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-[640px] overflow-y-auto pr-1 pt-0.5 pb-1">
-            {visibleBoxes.map((box) => {
-              const isSelected = box.packCode === activePackCode;
-              const kindLabel =
-                box.meta.kind === "base"
-                  ? "Bàsica"
-                  : box.meta.kind === "campaign"
-                  ? "Campanya"
-                  : "Pack";
-              const isFlatCover = !["cw", "fne", "gob", "twc", "toafk", "hood", "tt"].includes(
-                box.packCode
-              );
-              return (
-                <button
-                  key={box.packCode}
-                  type="button"
-                  disabled={!isHost}
-                  onClick={() => openBoxWizard(box.packCode)}
-                  className={`group relative flex flex-col rounded-xl border-[2.5px] overflow-hidden transition text-left cursor-pointer disabled:cursor-default ${
-                    isSelected
-                      ? "bg-[#1a1333] border-[#ffde00] shadow-[4px_4px_0_#000] -translate-y-0.5 ring-2 ring-[#ffde00]/60"
-                      : "bg-[#09122b]/95 border-black hover:border-amber-300/80 hover:bg-[#101e45] shadow-[3px_3px_0_#000]"
-                  }`}
-                >
-                  {isSelected && (
-                    <span className="absolute top-1.5 right-1.5 z-10 w-5 h-5 rounded-full bg-[#ffde00] border-2 border-black flex items-center justify-center text-black shadow">
-                      <Check className="w-3 h-3 stroke-[3]" />
-                    </span>
-                  )}
-                  <span
-                    className={`absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded text-[8.5px] font-black uppercase border border-black shadow-sm ${
-                      box.meta.kind === "base"
-                        ? "bg-[#e62429] text-white"
-                        : box.meta.kind === "campaign"
-                        ? "bg-[#1565ff] text-white"
-                        : "bg-purple-600 text-white"
+              {/* Heroic Box Cover + Villain Identity Banner */}
+              <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4 p-4 rounded-2xl bg-[#09122b]/95 border-[2.5px] border-black shadow-[4px_4px_0_#000]">
+                <div className="relative w-28 h-28 rounded-xl overflow-hidden border-[2.5px] border-[#ffde00] bg-slate-950 shrink-0 shadow-[3px_3px_0_#000]">
+                  <img
+                    src={activeBox.meta.boxImage}
+                    alt={activeBox.packName}
+                    className={`w-full h-full ${
+                      ["cw", "fne", "gob", "twc", "toafk", "hood", "tt"].includes(activeBox.packCode)
+                        ? "object-contain p-1"
+                        : "object-cover"
                     }`}
-                  >
-                    {kindLabel}
-                  </span>
-                  <div className="w-full aspect-square bg-slate-950 overflow-hidden flex items-center justify-center">
-                    <img
-                      src={box.meta.boxImage}
-                      alt={box.packName}
-                      loading="lazy"
-                      className={`w-full h-full group-hover:scale-105 transition-transform duration-200 ${
-                        isFlatCover ? "object-cover" : "object-contain p-1"
-                      }`}
-                    />
-                  </div>
-                  <div className="w-full px-2 py-1.5 border-t-2 border-black bg-[#09122b]">
-                    <div
-                      className={`text-[11px] font-black leading-tight line-clamp-1 ${
-                        isSelected ? "text-[#ffde00]" : "text-white"
+                  />
+                </div>
+                <div className="flex-1 min-w-0 text-center sm:text-left space-y-2">
+                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5">
+                    <span className="px-2 py-0.5 rounded bg-[#e62429] border border-black text-[10px] font-black uppercase text-white">
+                      {activeBox.packName}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded border border-black text-[10px] font-black uppercase ${
+                        state.scenario.difficulty === "expert"
+                          ? "bg-[#ffde00] text-black"
+                          : "bg-[#1565ff] text-white"
                       }`}
                     >
-                      {box.packName}
-                    </div>
-                    <div className="text-[9.5px] font-bold text-slate-300 mt-0.5">
-                      {box.villains.length}{" "}
-                      {box.villains.length === 1 ? "vilà" : "vilans"}
-                    </div>
+                      {state.scenario.difficulty === "expert"
+                        ? "🔥 Expert (II–III)"
+                        : "🛡️ Estàndard (I–II)"}
+                    </span>
+                    {selectedVillain.isMultiVillain && (
+                      <span className="px-2 py-0.5 rounded bg-rose-600 border border-black text-[10px] font-black uppercase text-white">
+                        ⚔️ Multi-Vilà
+                      </span>
+                    )}
+                    {selectedVillain.isLeader && (
+                      <span className="px-2 py-0.5 rounded bg-indigo-600 border border-black text-[10px] font-black uppercase text-white">
+                        🛡️ Civil War
+                      </span>
+                    )}
                   </div>
-                </button>
-              );
-            })}
-          </div>
+                  <h3 className="text-3xl text-[#ffde00] leading-none tracking-wide">
+                    {selectedVillain.name}
+                  </h3>
+                  <p className="text-xs font-bold text-slate-300">
+                    {selectedVillain.stages.length} fases · {selectedVillain.encounterCount} cartes pròpies d&apos;encontre
+                  </p>
+                </div>
+              </div>
+
+              {/* Villain Card + Main Scheme Visual Showcase */}
+              <div className="flex flex-wrap items-center justify-center gap-4 p-4 rounded-2xl bg-[#09122b]/85 border-[2.5px] border-black shadow-[4px_4px_0_#000]">
+                <div className="flex flex-col items-center gap-1.5">
+                  <CardVisual card={selectedVillain.stages[0]} size="md" />
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-300">
+                    Vilà ({state.scenario.difficulty === "expert" ? "Fase II–III" : "Fase I–II"})
+                  </span>
+                </div>
+                <div className="flex flex-col items-center gap-1.5">
+                  <CardVisual card={selectedVillain.mainSchemes[0]} size="md" landscape />
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-300">
+                    Pla Principal ({selectedVillain.mainSchemes.length}{" "}
+                    {selectedVillain.mainSchemes.length === 1 ? "etapa" : "etapes"})
+                  </span>
+                </div>
+              </div>
+
+              {/* Encounter Deck Breakdown Chips */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="p-3 rounded-xl bg-[#09122b]/95 border-2 border-black shadow-[3px_3px_0_#000]">
+                  <div className="text-[10px] font-black uppercase tracking-wider text-amber-300">
+                    🧩 Conjunt Modular
+                  </div>
+                  <div className="text-sm font-black text-[#ffde00] mt-0.5">
+                    {selectedModular?.name ?? state.scenario.modularSetCode}
+                  </div>
+                  {selectedModular && (
+                    <div className="text-[11px] font-bold text-slate-300">
+                      {selectedModular.packName} · {selectedModular.cardCount} cartes
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-3 rounded-xl bg-[#09122b]/95 border-2 border-black shadow-[3px_3px_0_#000]">
+                  <div className="text-[10px] font-black uppercase tracking-wider text-sky-300">
+                    📋 Conjunts d&apos;Encontre
+                  </div>
+                  <div className="text-sm font-black text-white mt-0.5">
+                    {STANDARD_SET_OPTIONS.find(
+                      (o) => o.code === (state.scenario.standardSetCode ?? "standard")
+                    )?.label.split(" (")[0] ?? "Estàndard I"}
+                    {(state.scenario.expertSetCode ??
+                      (state.scenario.difficulty === "expert" ? "expert" : "none")) !== "none"
+                      ? ` + ${
+                          EXPERT_SET_OPTIONS.find(
+                            (o) =>
+                              o.code ===
+                              (state.scenario.expertSetCode ??
+                                (state.scenario.difficulty === "expert" ? "expert" : "none"))
+                          )?.label.split(" (")[0] ?? "Expert I"
+                        }`
+                      : ""}
+                  </div>
+                  <div className="text-[11px] font-bold text-slate-300">
+                    + obligacions dels herois a la sala
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            /* ===== BOX & PACK COVER GALLERY (NOTHING ELSE!) ===== */
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-2xl text-[#ffde00] flex items-center gap-2">
+                  <Package className="w-5 h-5 text-[#ffde00]" /> Caixes i Packs ({scenarioBoxes.length})
+                </h2>
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      { id: "all", label: "Totes" },
+                      { id: "campaign", label: "Caixes" },
+                      { id: "scenario", label: "Packs" },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setBoxFilter(tab.id)}
+                      className={`px-2.5 py-1 rounded text-[10px] font-black uppercase cursor-pointer border-2 border-black transition ${
+                        boxFilter === tab.id
+                          ? "bg-[#ffde00] text-black shadow-[2px_2px_0_#000]"
+                          : "bg-slate-950/80 text-slate-300 hover:bg-slate-900"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-[660px] overflow-y-auto pr-1 pt-0.5 pb-1">
+                {visibleBoxes.map((box) => {
+                  const isSelected = box.packCode === activePackCode;
+                  const kindLabel =
+                    box.meta.kind === "base"
+                      ? "Bàsica"
+                      : box.meta.kind === "campaign"
+                      ? "Campanya"
+                      : "Pack";
+                  const isFlatCover = !["cw", "fne", "gob", "twc", "toafk", "hood", "tt"].includes(
+                    box.packCode
+                  );
+                  return (
+                    <button
+                      key={box.packCode}
+                      type="button"
+                      disabled={!isHost}
+                      onClick={() => openBoxWizard(box.packCode)}
+                      className={`group relative flex flex-col rounded-xl border-[2.5px] overflow-hidden transition text-left cursor-pointer disabled:cursor-default ${
+                        isSelected
+                          ? "bg-[#1a1333] border-[#ffde00] shadow-[4px_4px_0_#000] -translate-y-0.5 ring-2 ring-[#ffde00]/60"
+                          : "bg-[#09122b]/95 border-black hover:border-amber-300/80 hover:bg-[#101e45] shadow-[3px_3px_0_#000]"
+                      }`}
+                    >
+                      {isSelected && (
+                        <span className="absolute top-1.5 right-1.5 z-10 w-5 h-5 rounded-full bg-[#ffde00] border-2 border-black flex items-center justify-center text-black shadow">
+                          <Check className="w-3 h-3 stroke-[3]" />
+                        </span>
+                      )}
+                      <span
+                        className={`absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded text-[8.5px] font-black uppercase border border-black shadow-sm ${
+                          box.meta.kind === "base"
+                            ? "bg-[#e62429] text-white"
+                            : box.meta.kind === "campaign"
+                            ? "bg-[#1565ff] text-white"
+                            : "bg-purple-600 text-white"
+                        }`}
+                      >
+                        {kindLabel}
+                      </span>
+                      <div className="w-full aspect-square bg-slate-950 overflow-hidden flex items-center justify-center">
+                        <img
+                          src={box.meta.boxImage}
+                          alt={box.packName}
+                          loading="lazy"
+                          className={`w-full h-full group-hover:scale-105 transition-transform duration-200 ${
+                            isFlatCover ? "object-cover" : "object-contain p-1"
+                          }`}
+                        />
+                      </div>
+                      <div className="w-full px-2 py-1.5 border-t-2 border-black bg-[#09122b]">
+                        <div
+                          className={`text-[11px] font-black leading-tight line-clamp-1 ${
+                            isSelected ? "text-[#ffde00]" : "text-white"
+                          }`}
+                        >
+                          {box.packName}
+                        </div>
+                        <div className="text-[9.5px] font-bold text-slate-300 mt-0.5">
+                          {box.villains.length}{" "}
+                          {box.villains.length === 1 ? "vilà" : "vilans"}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
 
         {/* Right: Players & Decks */}
