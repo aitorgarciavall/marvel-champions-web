@@ -86,6 +86,7 @@ import {
   getUpgradeActiveActions,
   getUpgradeAttachmentTargetKind,
   getVictoryPoints,
+  getVillainAttachmentRemovalCost,
   hasCrisisIcon,
   hasGuardKeyword,
   hasPatrolKeyword,
@@ -1553,6 +1554,12 @@ export function GameTable({
                       </button>
                     </div>
                   </div>
+                  {(villain.mainSchemeCounters ?? 0) > 0 && (
+                    <div className="flex items-center justify-between bg-emerald-950/60 border border-emerald-600/60 rounded-lg px-2 py-1 text-xs">
+                      <span className="text-emerald-200 font-semibold">🧪 Comptadors Pla:</span>
+                      <span className="font-black text-emerald-300">{villain.mainSchemeCounters}</span>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1986,8 +1993,10 @@ export function GameTable({
                         ...villain.environments.map((c) => ({ card: c, zone: "environments" as CardZone })),
                       ].map(({ card, zone }) => {
                         const info = catalog.byCode.get(card.code);
+                        const removalMeta =
+                          zone === "attachments" ? getVillainAttachmentRemovalCost(info) : null;
                         return (
-                          <div key={card.uid} className="flex flex-col items-center gap-1">
+                          <div key={card.uid} className="flex flex-col items-center gap-1 max-w-[115px]">
                             <CardVisual
                               card={info}
                               size="xs"
@@ -1995,6 +2004,21 @@ export function GameTable({
                               onMouseEnter={() => info && setHoverCard(info)}
                               onClick={() => info && setModalCard(info)}
                             />
+                            {removalMeta && (
+                              <button
+                                onClick={() =>
+                                  onDispatch({
+                                    type: "REMOVE_VILLAIN_ATTACHMENT",
+                                    playerId: controlledPlayer.id,
+                                    cardUid: card.uid,
+                                  })
+                                }
+                                title={removalMeta.tooltip}
+                                className="px-1.5 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-black text-[9px] font-black leading-tight text-center cursor-pointer border border-black shadow-[1px_1px_0_#000]"
+                              >
+                                {removalMeta.label}
+                              </button>
+                            )}
                             <button
                               onClick={() =>
                                 onDispatch({
@@ -5049,6 +5073,7 @@ export function GameTable({
             : false
         }
         onDismiss={() => onDispatch({ type: "DISMISS_REVEALED_ENCOUNTER" })}
+        onResolveAutoEffect={() => onDispatch({ type: "RESOLVE_REVEALED_ENCOUNTER_EFFECT" })}
         onDeployNemesis={(pid) => onDispatch({ type: "DEPLOY_NEMESIS", playerId: pid })}
         onTriggerSurge={(pid) =>
           onDispatch({ type: "DRAW_AND_REVEAL_ENCOUNTER", actorPlayerId: pid })

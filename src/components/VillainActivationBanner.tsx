@@ -379,8 +379,9 @@ export function VillainActivationBanner({
           {boostCards.map((bc) => {
             const info = catalog.byCode.get(bc.code);
             const isCancelled = cancelledBoosts.has(bc.uid);
+            const starEffectLog = act.boostEffectLogs?.[bc.uid];
             return (
-              <div key={bc.uid} className="flex flex-col items-center gap-0.5">
+              <div key={bc.uid} className="flex flex-col items-center gap-0.5 max-w-[125px]">
                 <CardVisual
                   card={info}
                   faceDown={bc.faceDown}
@@ -388,7 +389,9 @@ export function VillainActivationBanner({
                   size="xs"
                   className={isCancelled ? "opacity-40 grayscale" : ""}
                   onClick={() =>
-                    bc.faceDown && onDispatch({ type: "REVEAL_BOOST_CARD", cardUid: bc.uid })
+                    bc.faceDown
+                      ? onDispatch({ type: "REVEAL_BOOST_CARD", cardUid: bc.uid })
+                      : info && onInspectCard?.(info)
                   }
                 />
                 <span className="text-[10px] font-black text-purple-200">
@@ -398,6 +401,14 @@ export function VillainActivationBanner({
                     ? "❌ Anul·lat"
                     : `${"★".repeat(info?.boost ?? 0) || "0 ★"}`}
                 </span>
+                {!bc.faceDown && !isCancelled && starEffectLog && (
+                  <span
+                    className="px-1.5 py-0.5 rounded bg-amber-400 text-black border border-black text-[9px] font-black text-center leading-tight"
+                    title={starEffectLog}
+                  >
+                    {starEffectLog}
+                  </span>
+                )}
               </div>
             );
           })}

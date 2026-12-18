@@ -193,6 +193,7 @@ export interface VillainState {
   mainSchemeFlipped: boolean; // false = 1B (front play side), true = 1A (setup side)
   mainSchemeThreat: number;
   mainSchemeThreshold: number;
+  mainSchemeCounters?: number; // Zola Test Counters, etc.
   accelerationTokens: number;
   sideSchemes: CardInstance[];
   environments: CardInstance[];
@@ -240,6 +241,20 @@ export interface VillainActivationState {
   threatReduction?: number; // Emergency (-1), Jennifer Walters (-1), Great Responsibility...
   boostCancelledUids?: string[]; // Preemptive Strike, Attacrobatics, Northstar...
   attackInterruptUsed?: boolean; // Spider-Man Spider-Sense (+1 card)...
+  boostEffectLogs?: Record<string, string>; // Resolved ★ Boost: summaries per boost card uid
+  boostPutInPlayUids?: string[]; // Boost cards that moved into play (minion/attachment/sideScheme) so they aren't discarded
+  boostShuffledUids?: string[]; // Boost cards that shuffle back into encounter deck after activation
+  postActivationEffects?: {
+    stunOnDamage?: boolean;
+    exhaustHeroOnDamage?: boolean;
+    threatOnDamage?: number;
+    threatOnAllyDefeat?: number;
+    millDeckPerDamage?: boolean;
+    millDeckPerThreat?: boolean;
+    surgeIfAtLeast3?: boolean;
+    discardUpgradeIfUndefended?: boolean;
+    threatIfUndefended?: number;
+  };
 }
 
 export interface GamePromptOption {
@@ -300,6 +315,8 @@ export interface RevealedEncounterAlert {
   triggersVillainAttack?: boolean;
   triggersVillainScheme?: boolean;
   quickstrikeMinionUid?: string;
+  hasAutoEffect?: boolean;
+  autoEffectSummary?: string;
 }
 
 export interface CustomSavedDeck {

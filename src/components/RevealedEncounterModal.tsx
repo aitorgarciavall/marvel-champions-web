@@ -31,6 +31,7 @@ interface RevealedEncounterModalProps {
   controlledPlayerId: string;
   alreadyDeployedNemesis?: boolean;
   onDismiss: () => void;
+  onResolveAutoEffect?: () => void;
   onDeployNemesis: (playerId: string) => void;
   onTriggerSurge: (playerId: string) => void;
   onTriggerQuickstrike: (playerId: string, minionUid: string) => void;
@@ -55,6 +56,7 @@ export function RevealedEncounterModal({
   controlledPlayerId,
   alreadyDeployedNemesis,
   onDismiss,
+  onResolveAutoEffect,
   onDeployNemesis,
   onTriggerSurge,
   onTriggerQuickstrike,
@@ -228,6 +230,17 @@ export function RevealedEncounterModal({
               {cleanCardText(card.text) || "Resol l'efecte d'aquesta carta."}
             </div>
 
+            {alert.hasAutoEffect && alert.autoEffectSummary && (
+              <div className="rounded-xl bg-amber-950/70 border-2 border-[#ffde00] px-3 py-2 text-xs text-amber-100 font-bold flex items-center gap-2">
+                <Zap className="w-4 h-4 text-[#ffde00] shrink-0" />
+                <span>
+                  <strong className="text-[#ffde00]">Automatització llesta:</strong>{" "}
+                  {alert.autoEffectSummary}
+                  {activeInterrupt ? " (pots anul·lar-ho primer a dalt!)" : ""}
+                </span>
+              </div>
+            )}
+
             {/* INTERRUPT CANCEL WINDOW (Enhanced Spider-Sense, Get Behind Me!, Warp Reality...) */}
             {activeInterrupt && activeInterrupt.info && (
               <div className="rounded-xl bg-[#0d3b26] border-2 border-black p-3 space-y-2.5 shadow-[4px_4px_0_#000]">
@@ -392,6 +405,15 @@ export function RevealedEncounterModal({
 
           {/* Bottom Resolution Action Buttons (Form-Aware!) */}
           <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t-2 border-black">
+            {alert.hasAutoEffect && onResolveAutoEffect && (
+              <button
+                onClick={onResolveAutoEffect}
+                className="flex items-center gap-1.5 px-4 py-2 bg-[#ffde00] hover:bg-[#ffe838] text-black text-xs font-black cursor-pointer shadow-[3px_3px_0_#000]"
+                title={alert.autoEffectSummary}
+              >
+                <Zap className="w-4 h-4 text-red-600" /> ⚡ Aplicar efecte i tancar
+              </button>
+            )}
             {alert.isShadowOfThePast && !alreadyDeployedNemesis && (
               <button
                 onClick={() => onDeployNemesis(alert.playerId)}
@@ -411,7 +433,7 @@ export function RevealedEncounterModal({
                 <Swords className="w-4 h-4" /> Resoldre Assalt Ràpid
               </button>
             )}
-            {alert.triggersVillainAttack && (
+            {!alert.hasAutoEffect && alert.triggersVillainAttack && (
               <button
                 onClick={() => {
                   onDismiss();
@@ -422,7 +444,7 @@ export function RevealedEncounterModal({
                 <Swords className="w-4 h-4" /> Resoldre Atac del Vilà!
               </button>
             )}
-            {alert.triggersVillainScheme && (
+            {!alert.hasAutoEffect && alert.triggersVillainScheme && (
               <button
                 onClick={() => {
                   onDismiss();
@@ -433,7 +455,7 @@ export function RevealedEncounterModal({
                 <FileWarning className="w-4 h-4" /> Resoldre Conspiració del Vilà!
               </button>
             )}
-            {alert.hasSurge && (
+            {alert.hasSurge && !alert.hasAutoEffect && (
               <button
                 onClick={() => {
                   onDismiss();
@@ -448,7 +470,7 @@ export function RevealedEncounterModal({
               onClick={onDismiss}
               className="flex items-center gap-1.5 px-4 py-2 bg-orange-500 hover:bg-orange-400 text-black text-xs font-black cursor-pointer"
             >
-              <Check className="w-4 h-4" /> Entesos
+              <Check className="w-4 h-4" /> {alert.hasAutoEffect ? "Tancar sense aplicar" : "Entesos"}
             </button>
           </div>
         </div>

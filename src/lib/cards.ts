@@ -643,7 +643,11 @@ export function hasOverkillKeyword(card?: CardData): boolean {
 }
 
 export function hasPiercingKeyword(card?: CardData): boolean {
-  const txt = `${card?.real_text ?? ""} ${card?.text ?? ""}`;
+  if (!card) return false;
+  // Conditional piercing handled dynamically (e.g. Crossbones while Weapon attached)
+  if (card.code === "04058" || card.code === "04059" || card.code === "04060") return false;
+  const txt = `${card.real_text ?? ""} ${card.text ?? ""}`;
+  if (/\bwhile\b[^.\n]*\bpiercing\b/i.test(txt)) return false;
   return /\bPiercing\b|\bPenetrante\b/i.test(txt);
 }
 
@@ -3604,4 +3608,784 @@ export function getUpgradeActiveActions(card?: CardData): UpgradeActiveAction[] 
   }
 
   return actions;
+}
+
+// ============================================================================
+// ONADA B: VILLAIN PHASE & ENCOUNTER CARD AUTOMATION PARSERS
+// ============================================================================
+
+export interface VillainAttachmentRemovalInfo {
+  formOnly: "hero" | "alter_ego" | "any";
+  requiresExhaust: boolean;
+  resources: { energy: number; physical: number; mental: number; wild: number; any: number };
+  totalResources: number;
+  discardRandomHand: number;
+  selfDamage: number;
+  placeThreat: number;
+  triggersVillainAttack: boolean;
+  destination: "discard" | "shuffle_encounter";
+  label: string;
+  tooltip: string;
+}
+
+/**
+ * Parses removal Action texts on encounter Attachment cards (125+ attachments across MC):
+ * e.g. Enhanced Ivory Horn, Hysteria, Laser Rifle, Taskmaster's Sword, Ball and Chain, Vibranium Armor...
+ */
+export function getVillainAttachmentRemovalCost(
+  card?: CardData
+): VillainAttachmentRemovalInfo | null {
+  if (!card || card.type_code !== "attachment") return null;
+  const raw = card.real_text || "";
+  if (!raw) return null;
+
+  const actionMatch = raw.match(
+    /<b>\s*(Hero Action|Alter-Ego Action|Action)\s*:?\s*<\/b>\s*:?\s*([^\n]+)/i
+  );
+  if (!actionMatch) return null;
+
+  const header = actionMatch[1].toLowerCase();
+  const body = actionMatch[2].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+  const isShuffle = /shuffle (?:this card|it) into the encounter deck/i.test(body);
+  const isDiscard = /discard (?:this card|it|[A-Z][\w'’\- ]+)\.?/i.test(body);
+  if (!isShuffle && !isDiscard) return null;
+
+  const arrowParts = body.split(/→|->/);
+  const costPart = arrowParts.length > 1 ? arrowParts[0] : body;
+
+  const formOnly: "hero" | "alter_ego" | "any" = header.includes("alter-ego")
+    ? "alter_ego"
+    : header.includes("hero")
+    ? "hero"
+    : "any";
+
+  const requiresExhaust = /exhaust your (?:hero|alter-ego|identity)/i.test(costPart);
+  const triggersVillainAttack = /villain.*attacks you/i.test(body);
+
+  const energy = (costPart.match(/\[energy\]/gi) || []).length;
+  const physical = (costPart.match(/\[physical\]/gi) || []).length;
+  const mental = (costPart.match(/\[mental\]/gi) || []).length;
+  const wild = (costPart.match(/\[wild\]/gi) || []).length;
+  const anyMatch = costPart.match(/spend (\d+) resources? of any type/i);
+  const any = anyMatch ? parseInt(anyMatch[1], 10) : 0;
+  const totalResources = energy + physical + mental + wild + any;
+
+  const randDiscMatch = costPart.match(/discard (\d+) cards? at random from your hand/i);
+  const discardRandomHand = randDiscMatch ? parseInt(randDiscMatch[1], 10) : 0;
+
+  const selfDmgMatch = costPart.match(/take (\d+) damage/i);
+  const selfDamage = selfDmgMatch ? parseInt(selfDmgMatch[1], 10) : 0;
+
+  const threatMatch = costPart.match(/place (\d+) threat/i);
+  const placeThreat = threatMatch ? parseInt(threatMatch[1], 10) : 0;
+
+  // Must have at least one clear actionable cost or effect
+  if (
+    !requiresExhaust &&
+    totalResources === 0 &&
+    discardRandomHand === 0 &&
+    selfDamage === 0 &&
+    placeThreat === 0 &&
+    !triggersVillainAttack
+  ) {
+    return null;
+  }
+
+  const parts: string[] = [];
+  if (requiresExhaust) parts.push("Esgotar");
+  if (energy > 0) parts.push("⚡".repeat(energy));
+  if (physical > 0) parts.push("✊".repeat(physical));
+  if (mental > 0) parts.push("🧠".repeat(mental));
+  if (wild > 0) parts.push("✨".repeat(wild));
+  if (any > 0) parts.push(`${any} rec.`);
+  if (discardRandomHand > 0) parts.push(`-${discardRandomHand} mà atzar`);
+  if (selfDamage > 0) parts.push(`-${selfDamage} PV`);
+  if (placeThreat > 0) parts.push(`+${placeThreat} am.`);
+  if (triggersVillainAttack) parts.push("Atac vilà");
+
+  const prefix = isShuffle ? "🔀 Barrejar" : "🗑️ Treure";
+  const label = `${prefix} (${parts.join(" + ")})`;
+
+  return {
+    formOnly,
+    requiresExhaust,
+    resources: { energy, physical, mental, wild, any },
+    totalResources,
+    discardRandomHand,
+    selfDamage,
+    placeThreat,
+    triggersVillainAttack,
+    destination: isShuffle ? "shuffle_encounter" : "discard",
+    label,
+    tooltip: cleanCardText(card.text || card.real_text || ""),
+  };
+}
+
+export type CardBoostEffect =
+  | { kind: "put_minion_in_play"; summary: string }
+  | { kind: "put_side_scheme_in_play"; summary: string }
+  | { kind: "attach_to_villain"; summary: string }
+  | { kind: "give_villain_tough"; fallbackHeal?: number; summary: string }
+  | { kind: "extra_boost_card"; count: number; summary: string }
+  | {
+      kind: "extra_boost_icons";
+      amount: number;
+      condition: "always" | "attacking" | "goblin_engaged" | "per_upgrade";
+      summary: string;
+    }
+  | { kind: "stun_player"; ifDealsDamage?: boolean; summary: string }
+  | { kind: "confuse_player"; summary: string }
+  | { kind: "exhaust_hero"; ifDealsDamage?: boolean; summary: string }
+  | { kind: "exhaust_allies"; summary: string }
+  | { kind: "exhaust_character"; summary: string }
+  | { kind: "discard_random_hand"; amount: number; summary: string }
+  | {
+      kind: "place_threat";
+      amount: number;
+      ifUndefended?: boolean;
+      ifDefeatsAlly?: boolean;
+      summary: string;
+    }
+  | { kind: "place_test_counter"; amount: number; summary: string }
+  | {
+      kind: "deal_damage";
+      amount: number;
+      scope: "target" | "each_hero" | "each_character";
+      summary: string;
+    }
+  | { kind: "heal_villain"; amount: number; perDrone?: number; summary: string }
+  | { kind: "deal_encounter"; amount: number; summary: string }
+  | { kind: "mill_encounter"; amount: number; summary: string }
+  | { kind: "shuffle_after_activation"; summary: string }
+  | { kind: "put_drone_in_play"; summary: string }
+  | { kind: "discard_upgrade_if_undefended"; summary: string };
+
+/**
+ * Parses [star] <b>Boost</b>: abilities on encounter cards (200+ cards across Core & expansions).
+ */
+export function getCardBoostEffect(card?: CardData): CardBoostEffect | null {
+  if (!card) return null;
+  const raw = card.real_text || "";
+  const m = raw.match(/<b>\s*Boost\s*:?\s*<\/b>\s*:?\s*([^\n]+)/i);
+  if (!m) return null;
+  const t = m[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  const low = t.toLowerCase();
+
+  // 1. Put minion into play engaged with you
+  if (card.type_code === "minion" && /put .+ into play engaged with you/i.test(t)) {
+    return { kind: "put_minion_in_play", summary: `⚔️ Entra en joc enfrontat a tu!` };
+  }
+
+  // 2. Put side scheme into play
+  if (card.type_code === "side_scheme" && /put .+ into play/i.test(t)) {
+    return { kind: "put_side_scheme_in_play", summary: `📋 Pla secundari entra en joc!` };
+  }
+
+  // 3. Attach attachment to villain (e.g. Ball and Chain, Weapons)
+  if (
+    card.type_code === "attachment" &&
+    /(?:attach (?:this card|it) to the villain|reveal this card)/i.test(t)
+  ) {
+    return { kind: "attach_to_villain", summary: `🔗 S'adjunta al Vilà!` };
+  }
+
+  // 4. Put top card of deck as Drone minion (Android Efficiency 01144a/b/c)
+  if (/put the top card of (?:your|the) deck into play facedown.*drone/i.test(t)) {
+    return { kind: "put_drone_in_play", summary: `🤖 +1 Dron d'Ultron enfrontat a tu!` };
+  }
+
+  // 5. Give villain Tough (with optional "If you cannot, heal X damage")
+  if (/give (?:the villain|[A-Z][a-z ]+?) a tough status card/i.test(t)) {
+    const healFallback = t.match(/heal (\d+) damage/i);
+    const fb = healFallback ? parseInt(healFallback[1], 10) : undefined;
+    return {
+      kind: "give_villain_tough",
+      fallbackHeal: fb,
+      summary: fb ? `🛡️ Vilà guanya DUR (o cura ${fb} PV)` : `🛡️ Vilà guanya estat DUR!`,
+    };
+  }
+
+  // 6. Additional boost card
+  const extraBoost = t.match(/give (?:the villain|him|her|[A-Z][a-z ]+?) (\d+) additional boost cards?/i);
+  if (extraBoost) {
+    const count = parseInt(extraBoost[1], 10);
+    return {
+      kind: "extra_boost_card",
+      count,
+      summary: `➕ +${count} carta d'Impuls addicional!`,
+    };
+  }
+
+  // 7. Extra boost icons (conditional or Taskmaster per upgrade)
+  if (/gets \+1 sch and \+1 atk for each upgrade you control/i.test(low)) {
+    return {
+      kind: "extra_boost_icons",
+      amount: 1,
+      condition: "per_upgrade",
+      summary: `★ +1 per cada millora que controlis!`,
+    };
+  }
+  const extraIcons = t.match(/gets \+(\d+) boost icons?/i);
+  if (extraIcons) {
+    const amt = parseInt(extraIcons[1], 10);
+    if (/goblin/i.test(low)) {
+      return {
+        kind: "extra_boost_icons",
+        amount: amt,
+        condition: "goblin_engaged",
+        summary: `★ +${amt} impuls si tens un Duende enfrontat`,
+      };
+    }
+    if (/attack/i.test(low)) {
+      return {
+        kind: "extra_boost_icons",
+        amount: amt,
+        condition: "attacking",
+        summary: `★ +${amt} impuls si el vilà ataca`,
+      };
+    }
+    return {
+      kind: "extra_boost_icons",
+      amount: amt,
+      condition: "always",
+      summary: `★ +${amt} icona d'impuls extra`,
+    };
+  }
+
+  // 8. Stun player (immediate or if deals damage)
+  if (/if this (?:activation|attack) deals damage.*stun/i.test(low)) {
+    return {
+      kind: "stun_player",
+      ifDealsDamage: true,
+      summary: `⚡ Si fa dany, el defensor queda ATORDIT`,
+    };
+  }
+  if (/you are stunned|stun your (?:hero|identity)/i.test(low)) {
+    return { kind: "stun_player", summary: `⚡ Quedes ATORDIT!` };
+  }
+
+  // 9. Confuse player
+  if (/you are confused|confuse your (?:hero|identity)/i.test(low)) {
+    return { kind: "confuse_player", summary: `🌀 Quedes CONFÚS!` };
+  }
+
+  // 10. Exhaust hero / allies / character
+  if (/if this (?:activation|attack) deals damage.*exhaust your (?:hero|identity)/i.test(low)) {
+    return {
+      kind: "exhaust_hero",
+      ifDealsDamage: true,
+      summary: `💤 Si et fa dany, esgota el teu heroi`,
+    };
+  }
+  if (/exhaust each ally you control/i.test(low)) {
+    return { kind: "exhaust_allies", summary: `💤 Esgota tots els teus aliats!` };
+  }
+  if (/exhaust your (?:hero|identity)/i.test(low)) {
+    return { kind: "exhaust_hero", summary: `💤 Esgota la teva identitat!` };
+  }
+  if (/exhaust a character you control/i.test(low)) {
+    return { kind: "exhaust_character", summary: `💤 Esgota un personatge que controlis!` };
+  }
+
+  // 11. Discard random hand card
+  const discRand = t.match(/discard (\d+) cards? at random from your hand/i);
+  if (discRand) {
+    const amt = parseInt(discRand[1], 10);
+    return {
+      kind: "discard_random_hand",
+      amount: amt,
+      summary: `🃏 Descarta ${amt} carta(es) a l'atzar de la mà!`,
+    };
+  }
+
+  // 12. Discard upgrade if undefended (Electric Whip Attack, Chaos In the Prison)
+  if (/undefended.*discard an upgrade you control/i.test(low)) {
+    return {
+      kind: "discard_upgrade_if_undefended",
+      summary: `💥 Si atac sense defensa: descarta 1 millora!`,
+    };
+  }
+
+  // 13. Place test counter on main scheme (Zola)
+  const testCnt = t.match(/place (\d+) test counters? on the main scheme/i);
+  if (testCnt) {
+    const amt = parseInt(testCnt[1], 10);
+    return {
+      kind: "place_test_counter",
+      amount: amt,
+      summary: `🧪 +${amt} comptador de Prova al Pla Principal`,
+    };
+  }
+
+  // 14. Place threat on main scheme (immediate, if undefended, or if defeats ally)
+  const threatM = t.match(/place (\d+) threat on the main scheme/i);
+  if (threatM) {
+    const amt = parseInt(threatM[1], 10);
+    if (/undefended/i.test(low)) {
+      return {
+        kind: "place_threat",
+        amount: amt,
+        ifUndefended: true,
+        summary: `📋 Si sense defensa: +${amt} amenaça al Pla Principal`,
+      };
+    }
+    if (/defeats an ally/i.test(low)) {
+      return {
+        kind: "place_threat",
+        amount: amt,
+        ifDefeatsAlly: true,
+        summary: `📋 Si derrota un aliat: +${amt} amenaça al Pla Principal`,
+      };
+    }
+    return {
+      kind: "place_threat",
+      amount: amt,
+      summary: `📋 +${amt} amenaça al Pla Principal!`,
+    };
+  }
+
+  // 15. Deal damage
+  const dmgM = t.match(/deal (\d+) (?:indirect )?damage to (each hero|each character you control|each friendly character|you|your hero|your identity)/i);
+  if (dmgM) {
+    const amt = parseInt(dmgM[1], 10);
+    const tgt = dmgM[2].toLowerCase();
+    const scope = tgt.includes("each hero")
+      ? "each_hero"
+      : tgt.includes("each")
+      ? "each_character"
+      : "target";
+    return {
+      kind: "deal_damage",
+      amount: amt,
+      scope,
+      summary:
+        scope === "each_hero"
+          ? `💥 ${amt} dany a cada heroi!`
+          : scope === "each_character"
+          ? `💥 ${amt} dany a cada personatge teu!`
+          : `💥 Reps ${amt} de dany!`,
+    };
+  }
+
+  // 16. Heal villain (static or per Drone like Repair Sequence)
+  const healDrone = t.match(/heals (\d+) damage for each \[\[drone\]\]/i);
+  if (healDrone) {
+    const per = parseInt(healDrone[1], 10);
+    return {
+      kind: "heal_villain",
+      amount: 0,
+      perDrone: per,
+      summary: `💚 Vilà cura ${per} PV per cada Dron enfrontat!`,
+    };
+  }
+  const healM = t.match(/(?:the villain|he|she|[A-Z][a-z]+) heals (\d+) damage/i);
+  if (healM) {
+    const amt = parseInt(healM[1], 10);
+    return { kind: "heal_villain", amount: amt, summary: `💚 Vilà cura ${amt} de dany!` };
+  }
+
+  // 17. Deal facedown encounter card
+  const encM = t.match(/deal (?:yourself|you) (\d+) facedown encounter cards?/i);
+  if (encM) {
+    const amt = parseInt(encM[1], 10);
+    return { kind: "deal_encounter", amount: amt, summary: `💀 Reparteix ${amt} carta d'encontre!` };
+  }
+
+  // 18. Mill encounter deck (Electro, etc.)
+  const millM = t.match(/discard (\d+) cards? from the (?:top of the )?encounter deck/i);
+  if (millM) {
+    const amt = parseInt(millM[1], 10);
+    return { kind: "mill_encounter", amount: amt, summary: `🗑️ Descarta ${amt} cartes del maço d'encontres` };
+  }
+
+  // 19. Shuffle back after activation (Goblin Knight, Monster)
+  if (/after this activation ends, shuffle this card into the encounter deck/i.test(low)) {
+    return {
+      kind: "shuffle_after_activation",
+      summary: `🔀 Es torna a barrejar al maço d'encontres en acabar`,
+    };
+  }
+
+  return null;
+}
+
+export interface EncounterAutoEffect {
+  kind:
+    | "gang_up"
+    | "caught_off_guard"
+    | "under_fire"
+    | "stampede"
+    | "klaw_vengeance"
+    | "sound_manipulation"
+    | "sonic_boom"
+    | "android_efficiency"
+    | "repair_sequence"
+    | "swarm_attack"
+    | "rage_of_ultron"
+    | "death_from_above"
+    | "overconfidence"
+    | "i_see_you"
+    | "hard_as_nails"
+    | "deviant_syndrome"
+    | "hydra_bomber"
+    | "bitter_rival"
+    | "spreading_lies"
+    | "infinite_power"
+    | "mind_ray"
+    | "masterplan"
+    | "full_auto"
+    | "hunted_by_hydra"
+    | "explosion"
+    | "raid_armory"
+    | "unrelenting_savage"
+    | "test_counter"
+    | "give_villain_tough"
+    | "heal_villain"
+    | "stun_player"
+    | "confuse_player"
+    | "exhaust_identity"
+    | "discard_random_hand"
+    | "place_threat"
+    | "deal_damage"
+    | "deal_encounter";
+  amount?: number;
+  scope?: "player" | "each_hero" | "each_friendly" | "all_schemes" | "main_scheme" | "each_side_scheme";
+  surgeFallback?: boolean;
+  summary: string;
+}
+
+/**
+ * Extracts the form-relevant When Revealed clause for an encounter treachery or minion,
+ * returning an automatable EncounterAutoEffect executed when the player clicks
+ * "Aplicar efecte i tancar" (preserving the interrupt cancel window!).
+ */
+export function getEncounterAutoEffect(
+  card?: CardData,
+  isAlterEgo = false
+): EncounterAutoEffect | null {
+  if (!card) return null;
+  if (card.type_code !== "treachery" && card.type_code !== "minion") return null;
+
+  const code = card.code;
+  const rName = (card.real_name || "").toLowerCase();
+
+  // Named high-impact staples (exact rules fidelity!)
+  if (code === "01189" || rName === "gang-up") {
+    if (isAlterEgo) return null; // Surge button handles AE!
+    return { kind: "gang_up", summary: "⚔️ El Vilà i cada sequaç enfrontat t'ataquen!" };
+  }
+  if (code === "01188" || rName === "caught off guard") {
+    return {
+      kind: "caught_off_guard",
+      surgeFallback: true,
+      summary: "🗑️ Descarta 1 millora o suport que controlis (o Onada si no en tens)",
+    };
+  }
+  if (code === "01193" || rName === "under fire") {
+    return { kind: "under_fire", summary: "💀 Revela 1 carta addicional del maço d'encontres (+ Onada)!" };
+  }
+  if (code === "01106" || rName === "stampede") {
+    if (isAlterEgo) return null;
+    return { kind: "stampede", summary: "🦏 Rino t'ataca! Si fa dany, el defensor queda ATORDIT" };
+  }
+  if (code === "01122" || rName === "klaw's vengeance") {
+    return isAlterEgo
+      ? { kind: "klaw_vengeance", summary: "🃏 Descarta 1 carta a l'atzar de la mà" }
+      : { kind: "klaw_vengeance", summary: "⚔️ Klaw t'ataca! Si fa dany, +1 amenaça al Pla Principal" };
+  }
+  if (code === "01124" || rName === "sound manipulation") {
+    return isAlterEgo
+      ? { kind: "sound_manipulation", summary: "💚 Klaw cura 4 de dany (o Onada si ja està al màxim)" }
+      : { kind: "sound_manipulation", summary: "💥 Reps 2 de dany i Klaw cura 2 de dany" };
+  }
+  if (code === "01123" || rName === "sonic boom") {
+    return {
+      kind: "sonic_boom",
+      summary: "🔊 Tria: gastar ⚡🧠✊ o esgotar tots els teus personatges",
+    };
+  }
+  if (code.startsWith("01144") || rName === "android efficiency") {
+    return {
+      kind: "android_efficiency",
+      summary: "🤖 Cada jugador posa la 1a carta del seu maço com a Dron d'Ultron",
+    };
+  }
+  if (code === "01146" || rName === "repair sequence") {
+    return {
+      kind: "repair_sequence",
+      surgeFallback: true,
+      summary: "💚 Ultron cura 2 PV per cada Dron enfrontat (o Onada si 0)",
+    };
+  }
+  if (code === "01147" || rName === "swarm attack") {
+    return {
+      kind: "swarm_attack",
+      summary: "🤖 Cada Dron enfrontat ataca (o entra 1 Dron nou si no n'hi ha)",
+    };
+  }
+  if (code === "01145" || rName === "rage of ultron") {
+    return isAlterEgo
+      ? { kind: "rage_of_ultron", summary: "📋 Ultron conspira i descartes 1 carta del maço per amenaça" }
+      : { kind: "rage_of_ultron", summary: "⚔️ Ultron ataca i descartes 1 carta del maço per dany" };
+  }
+  if (code === "02029" || rName === "death from above") {
+    return isAlterEgo
+      ? { kind: "death_from_above", summary: "📋 Duende Verde conspira amb +Fase PLA" }
+      : { kind: "death_from_above", summary: "⚔️ Duende Verde ataca amb +Fase ATC" };
+  }
+  if (code === "02031" || rName === "overconfidence") {
+    return isAlterEgo
+      ? { kind: "overconfidence", summary: "📋 Conspira (si posa ≥3 amenaça → Onada!)" }
+      : { kind: "overconfidence", summary: "⚔️ Ataca (si fa ≥3 dany → Onada!)" };
+  }
+  if (code === "02030" || rName === "i see you") {
+    return {
+      kind: "i_see_you",
+      summary: isAlterEgo
+        ? "⚔️ Duende Verde t'ataca fins i tot en Alter-Ego (sense carta d'impuls)!"
+        : "⚔️ Duende Verde t'ataca!",
+    };
+  }
+  if (code === "04068" || rName === "hard as nails") {
+    return {
+      kind: "hard_as_nails",
+      summary: "🛡️ Vilà guanya DUR (si ja en té, cura 3 PV)",
+    };
+  }
+  if (code === "21121" || rName === "deviant syndrome") {
+    return {
+      kind: "deviant_syndrome",
+      summary: "🛡️ Vilà guanya DUR (si ja en té, +2 amenaça al Pla Principal)",
+    };
+  }
+  if (code === "01110" || code === "04066" || rName === "hydra bomber") {
+    return {
+      kind: "hydra_bomber",
+      summary: "💣 Tria: rebre 2 de dany O posar +1 amenaça al Pla Principal",
+    };
+  }
+  if (code === "04136" || rName === "bitter rival") {
+    return {
+      kind: "bitter_rival",
+      summary: "💤 Esgota 1 personatge teu per cada pla secundari en joc",
+    };
+  }
+  if (code === "04137" || rName === "spreading lies") {
+    return {
+      kind: "spreading_lies",
+      summary: "📋 +2 amenaça a CADA pla en joc (principal i secundaris)",
+    };
+  }
+  if (code === "04138" || rName === "infinite power") {
+    return {
+      kind: "infinite_power",
+      summary: isAlterEgo
+        ? "🛡️ Vilà guanya DUR i conspira!"
+        : "🛡️ Vilà guanya DUR i t'ataca!",
+    };
+  }
+  if (code === "04120" || rName === "mind ray") {
+    return isAlterEgo
+      ? { kind: "mind_ray", summary: "🌀 Zola conspira i quedes CONFÚS!" }
+      : { kind: "mind_ray", summary: "⚡ Zola ataca i quedes ATORDIT!" };
+  }
+  if (code === "01192" || rName === "masterplan") {
+    return {
+      kind: "masterplan",
+      summary: "📋 +4 amenaça a cada pla secundari (o cerca i revela 1 pla secundari)",
+    };
+  }
+  if (code === "04067" || rName === "full auto") {
+    if (isAlterEgo) return null;
+    return {
+      kind: "full_auto",
+      summary: "🔫 Descarta ATC del vilà cartes d'encontre i rep 1 dany per cada ★",
+    };
+  }
+  if (code === "04106" || rName === "hunted by hydra") {
+    return {
+      kind: "hunted_by_hydra",
+      summary: "💥 Cada jugador en Heroi rep 1 dany i descarta 1 carta a l'atzar",
+    };
+  }
+  if (code === "01111" || rName === "explosion") {
+    return {
+      kind: "explosion",
+      surgeFallback: true,
+      summary: "💣 Si Amenaza de bomba és en joc, rep dany igual a la seva amenaça (o Onada)",
+    };
+  }
+  if (code === "04069" || rName === "raid the armory") {
+    return {
+      kind: "raid_armory",
+      summary: "🔫 Descarta del maço d'encontres fins trobar un accessori Arma i revela'l",
+    };
+  }
+  if (code === "32070" || rName === "unrelenting savage") {
+    return {
+      kind: "unrelenting_savage",
+      summary: isAlterEgo
+        ? "📋 Sabretooth conspira (+1 PLA si no té dany)"
+        : "⚔️ Sabretooth ataca (+1 ATC si no té dany)",
+    };
+  }
+  if (code === "04121" || rName === "technological enhancements") {
+    return {
+      kind: "test_counter",
+      amount: 1,
+      summary: "🧪 +1 comptador de Prova al Pla Principal",
+    };
+  }
+
+  // Generic When Revealed parsing (ignoring Boost section after <hr />)
+  const beforeBoost = (card.real_text || "").split(/<hr\s*\/?>/i)[0] || "";
+  const cleaned = beforeBoost
+    .replace(/<\/?(?:b|i|em|strong)>/gi, "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  // Extract form-specific clause if present
+  let clause = cleaned;
+  const aeClause = cleaned.match(/When Revealed \(Alter[-_ ]Ego\)\s*:\s*([^]+?)(?=When Revealed \(Hero\)\s*:|$)/i);
+  const heroClause = cleaned.match(/When Revealed \(Hero\)\s*:\s*([^]+?)(?=When Revealed \(Alter[-_ ]Ego\)\s*:|$)/i);
+  if (aeClause || heroClause) {
+    clause = isAlterEgo ? (aeClause?.[1] ?? "") : (heroClause?.[1] ?? "");
+  } else {
+    const genClause = cleaned.match(/When Revealed\s*:\s*([^]+)$/i);
+    if (!genClause) return null;
+    clause = genClause[1];
+  }
+  if (!clause) return null;
+
+  const low = clause.toLowerCase();
+  // Skip pure villain attack/scheme/surge (already handled by dedicated modal buttons!)
+  if (
+    /^(?:this card gains )?surge\.?$/i.test(clause.trim()) ||
+    /^(?:the villain|[A-Z][\w ]+) (?:attacks you|schemes)\.?$/i.test(clause.trim())
+  ) {
+    return null;
+  }
+
+  const surgeFallback = /this card gains surge|gains surge/i.test(low);
+
+  // Generic: Give villain tough
+  if (/give (?:the villain|[A-Z][\w ]+?) a tough status card/i.test(clause)) {
+    return {
+      kind: "give_villain_tough",
+      surgeFallback,
+      summary: surgeFallback
+        ? "🛡️ Vilà guanya DUR (si ja en té → Onada)"
+        : "🛡️ Vilà guanya estat DUR!",
+    };
+  }
+
+  // Generic: Villain heals X damage
+  const healM = clause.match(/(?:the villain|[A-Z][\w ]+?) heals (\d+) damage/i);
+  if (healM) {
+    const amt = parseInt(healM[1], 10);
+    return {
+      kind: "heal_villain",
+      amount: amt,
+      surgeFallback,
+      summary: surgeFallback
+        ? `💚 El Vilà cura ${amt} PV (si 0 → Onada)`
+        : `💚 El Vilà cura ${amt} de dany`,
+    };
+  }
+
+  // Generic: Stun / Confuse player
+  if (/you are stunned|stun your (?:hero|identity)/i.test(low)) {
+    return {
+      kind: "stun_player",
+      surgeFallback,
+      summary: surgeFallback ? "⚡ Quedes ATORDIT (si ja ho estàs → Onada)" : "⚡ Quedes ATORDIT!",
+    };
+  }
+  if (/you are confused|confuse your (?:hero|identity)/i.test(low)) {
+    return {
+      kind: "confuse_player",
+      surgeFallback,
+      summary: surgeFallback ? "🌀 Quedes CONFÚS (si ja ho estàs → Onada)" : "🌀 Quedes CONFÚS!",
+    };
+  }
+
+  // Generic: Exhaust identity
+  if (/exhaust your (?:identity|hero|alter-ego)/i.test(low)) {
+    return { kind: "exhaust_identity", summary: "💤 Esgota la teva identitat!" };
+  }
+
+  // Generic: Discard X cards at random
+  const discM = clause.match(/discard (\d+) cards? at random from your hand/i);
+  if (discM) {
+    const amt = parseInt(discM[1], 10);
+    return {
+      kind: "discard_random_hand",
+      amount: amt,
+      summary: `🃏 Descarta ${amt} carta(es) a l'atzar de la mà`,
+    };
+  }
+
+  // Generic: Place X threat on main scheme / each scheme
+  const thAll = clause.match(/place (\d+) threat on each scheme/i);
+  if (thAll) {
+    const amt = parseInt(thAll[1], 10);
+    return {
+      kind: "place_threat",
+      amount: amt,
+      scope: "all_schemes",
+      summary: `📋 +${amt} amenaça a cada pla en joc`,
+    };
+  }
+  const thMain = clause.match(/place (\d+) threat on the main scheme/i);
+  if (thMain) {
+    const amt = parseInt(thMain[1], 10);
+    return {
+      kind: "place_threat",
+      amount: amt,
+      scope: "main_scheme",
+      summary: `📋 +${amt} amenaça al Pla Principal`,
+    };
+  }
+
+  // Generic: Deal X damage to each friendly character / each hero / you
+  const dmgAll = clause.match(/deal (\d+) (?:indirect )?damage to each (friendly character|hero|character you control)/i);
+  if (dmgAll) {
+    const amt = parseInt(dmgAll[1], 10);
+    const scope = dmgAll[2].toLowerCase().includes("hero") ? "each_hero" : "each_friendly";
+    return {
+      kind: "deal_damage",
+      amount: amt,
+      scope,
+      summary:
+        scope === "each_hero"
+          ? `💥 ${amt} de dany a cada heroi`
+          : `💥 ${amt} de dany a cada personatge amic`,
+    };
+  }
+  const dmgSelf = clause.match(/(?:deal (\d+) (?:indirect )?damage to (?:you|your hero|your identity)|take (\d+) (?:indirect )?damage)/i);
+  if (dmgSelf) {
+    const amt = parseInt(dmgSelf[1] || dmgSelf[2], 10);
+    return {
+      kind: "deal_damage",
+      amount: amt,
+      scope: "player",
+      summary: `💥 Reps ${amt} de dany`,
+    };
+  }
+
+  // Generic: Deal X facedown encounter cards
+  const encSelf = clause.match(/deal (?:yourself|you|each player) (\d+) facedown encounter cards?/i);
+  if (encSelf) {
+    const amt = parseInt(encSelf[1], 10);
+    return {
+      kind: "deal_encounter",
+      amount: amt,
+      scope: /each player/i.test(encSelf[0]) ? "each_hero" : "player",
+      summary: `💀 +${amt} carta(es) d'encontre cap per avall`,
+    };
+  }
+
+  return null;
 }

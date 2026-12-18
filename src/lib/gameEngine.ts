@@ -16,6 +16,7 @@ import type {
   ScenarioConfig,
   SpecialHeroDeck,
   StatusTokens,
+  VillainActivationState,
   VillainState,
 } from "@/types/marvel";
 import {
@@ -36,6 +37,7 @@ import {
   getCardStatModifiers,
   getCardTraitRequirement,
   getDamagePreventionInfo,
+  getEncounterAutoEffect,
   getEncounterTriggeredActivation,
   getEventAutoEffect,
   getEventCostReductionInfo,
@@ -94,6 +96,21 @@ import {
   resolveIdentityModal,
   triggerIdentityActiveAbility,
 } from "@/lib/identityAbilities";
+import {
+  applyBoostCardStarEffect,
+  applyMainSchemeStep1Triggers,
+  applyVillainFlipToHeroTrigger,
+  applyVillainPostActivationTriggers,
+  applyVillainPreActivationTriggers,
+  getVillainDynamicAttackBonus,
+  getVillainExtraBoostCount,
+  hasVillainConditionalPiercing,
+  interceptVillainDamageWithAttachments,
+  isVillainModalKey,
+  resolveRevealedEncounterEffect,
+  resolveVillainModal,
+  triggerRemoveVillainAttachment,
+} from "@/lib/villainAbilities";
 import {
   applyCheatDeathUpgrades,
   applyUpgradeStartPlayerPhaseTriggers,
@@ -184,7 +201,7 @@ export function getVillainKeywords(villain: VillainState, catalog: CardCatalogIn
     steady: cards.some((c) => hasSteadyKeyword(c)),
     retaliate: cards.reduce((s, c) => s + getRetaliateValue(c), 0),
     overkill: cards.some((c) => hasOverkillKeyword(c)),
-    piercing: cards.some((c) => hasPiercingKeyword(c)),
+    piercing: cards.some((c) => hasPiercingKeyword(c)) || hasVillainConditionalPiercing(villain, catalog),
     ranged: cards.some((c) => hasRangedKeyword(c)),
   };
 }
@@ -761,7 +778,16 @@ export type GameAction =
       attackTarget?: AttackTarget;
       thwartTarget?: ThwartTarget;
     }
-  | { type: "VILLAIN_ACTIVATE"; targetPlayerId: string; forceKind?: "attack" | "scheme" }
+  | {
+      type: "VILLAIN_ACTIVATE";
+      targetPlayerId: string;
+      forceKind?: "attack" | "scheme";
+      extraModifier?: number;
+      noBoostCard?: boolean;
+      postActivationEffects?: VillainActivationState["postActivationEffects"];
+    }
+  | { type: "REMOVE_VILLAIN_ATTACHMENT"; playerId: string; cardUid: string }
+  | { type: "RESOLVE_REVEALED_ENCOUNTER_EFFECT" }
   | {
       type: "USE_COMBAT_INTERRUPT";
       actorPlayerId: string;
@@ -1281,6 +1307,20 @@ function dealDamageToVillain(
   opts?: AttackOptions
 ): GameState {
   if (!state.villain || amount <= 0) return state;
+
+  // Onada B1: Intercept damage with Ultron III Drones, Photographic Reflexes, Crossbones' Armor!
+  const attIntercept = interceptVillainDamageWithAttachments(
+    state,
+    amount,
+    opts?.attacker?.playerId,
+    attackerLabel,
+    Boolean(opts?.attacker),
+    catalog
+  );
+  if (attIntercept.intercepted) {
+    return evaluateGameOutcome(attIntercept.state, catalog);
+  }
+
   const vKw = getVillainKeywords(state.villain, catalog);
 
   if (state.villain.status.tough && !opts?.piercing) {
@@ -1851,11 +1891,13 @@ function routeRevealedEncounter(
     );
   }
 
+  const autoEff = getEncounterAutoEffect(info, isAlterEgo);
   const shouldAlert =
     info?.type_code === "treachery" ||
     info?.type_code === "obligation" ||
     isShadowOfThePastCard(info) ||
     hasWhenRevealedEffect(info) ||
+    Boolean(autoEff) ||
     hasSurge ||
     hasPeril ||
     isQuickstrikeHero;
@@ -1874,6 +1916,8 @@ function routeRevealedEncounter(
         triggersVillainAttack: triggered.villainAttack,
         triggersVillainScheme: triggered.villainScheme,
         quickstrikeMinionUid: isQuickstrikeHero ? revealed.uid : undefined,
+        hasAutoEffect: Boolean(autoEff),
+        autoEffectSummary: autoEff?.summary,
       }
     : baseState.lastRevealedEncounter;
 
@@ -2894,6 +2938,13 @@ export function applyGameAction(
       afterFlip = applyExtendedFormChangeResponses(afterFlip, target.id, nextCard, catalog);
       // GROUP M9: Upgrade flip triggers (Upgraded Chassis Tough, Ice Slide shuffle into deck)
       afterFlip = applyUpgradeTriggersOnFlip(afterFlip, target.id, nextAlter, catalog);
+      // Onada B1: Villain flip-to-hero trigger (Taskmaster!)
+      if (!nextAlter) {
+        afterFlip = evaluateGameOutcome(
+          applyVillainFlipToHeroTrigger(afterFlip, target.id, catalog),
+          catalog
+        );
+      }
 
       return afterFlip;
     }
@@ -4845,29 +4896,52 @@ export function applyGameAction(
             updatedAt: now,
           };
         }
-        const boost = drawTopEncounterCard(state.villain, state.log);
-        const boostInst = boost.card ? { ...boost.card, faceDown: true } : null;
-        const nextBoosts = boostInst
-          ? [...boost.villain.boostCards, boostInst]
-          : boost.villain.boostCards;
-        const vUpgradeMods = getEnemyAttachmentModifiers(state, "villain", undefined, catalog);
-        const baseAtk = Math.max(0, (vCard?.attack ?? 2) + attachAtkBonus + vUpgradeMods.attackMod);
+        const extraBoostMeta = getVillainExtraBoostCount(state, "attack");
+        const preState = applyVillainPreActivationTriggers(
+          state,
+          target.id,
+          "attack",
+          extraBoostMeta.consumesMasterStrategistUid
+        );
+        const totalBoostCount = action.noBoostCard ? 0 : 1 + extraBoostMeta.extraCount;
+        let curVillain = preState.villain!;
+        let curLog = preState.log;
+        const drawnBoosts: CardInstance[] = [];
+        for (let i = 0; i < totalBoostCount; i++) {
+          const b = drawTopEncounterCard(curVillain, curLog);
+          curVillain = b.villain;
+          curLog = b.log;
+          if (b.card) {
+            drawnBoosts.push({ ...b.card, faceDown: true });
+          }
+        }
+        const nextBoosts = [...curVillain.boostCards, ...drawnBoosts];
+        const vUpgradeMods = getEnemyAttachmentModifiers(preState, "villain", undefined, catalog);
+        const dynAtk = getVillainDynamicAttackBonus(preState, target.id, catalog);
+        const baseAtk = Math.max(
+          0,
+          (vCard?.attack ?? 2) + attachAtkBonus + vUpgradeMods.attackMod + dynAtk.bonus
+        );
+        const boostNote =
+          extraBoostMeta.notes.length > 0 ? ` (${extraBoostMeta.notes.join(", ")})` : "";
+        const atkNote = dynAtk.note ? ` (${dynAtk.note})` : "";
         return {
-          ...state,
-          villain: { ...boost.villain, boostCards: nextBoosts },
+          ...preState,
+          villain: { ...curVillain, boostCards: nextBoosts },
           pendingActivation: {
             id: uid("act"),
             targetPlayerId: target.id,
             kind: "attack",
             baseValue: baseAtk,
-            boostCardUids: boostInst ? [boostInst.uid] : [],
+            boostCardUids: drawnBoosts.map((b) => b.uid),
             defenseMode: "undefended",
-            extraModifier: 0,
+            extraModifier: action.extraModifier ?? 0,
+            postActivationEffects: action.postActivationEffects,
           },
           log: pushLog(
-            boost.log,
-            state.villain.setName,
-            `inicia un ATAC contra ${target.name} (ATC base: ${baseAtk}) amb 1 carta d'Impuls! Tria defensa i resol l'atac.`,
+            curLog,
+            curVillain.setName,
+            `inicia un ATAC contra ${target.name} (ATC base: ${baseAtk}${atkNote}) amb ${drawnBoosts.length} carta(es) d'Impuls${boostNote}! Tria defensa i resol l'atac.`,
             "phase"
           ),
           updatedAt: now,
@@ -4891,28 +4965,46 @@ export function applyGameAction(
           updatedAt: now,
         };
       }
-      const boost = drawTopEncounterCard(state.villain, state.log);
-      const boostInst = boost.card ? { ...boost.card, faceDown: true } : null;
-      const nextBoosts = boostInst
-        ? [...boost.villain.boostCards, boostInst]
-        : boost.villain.boostCards;
+      const extraBoostMetaSch = getVillainExtraBoostCount(state, "scheme");
+      const preSchState = applyVillainPreActivationTriggers(
+        state,
+        target.id,
+        "scheme",
+        extraBoostMetaSch.consumesMasterStrategistUid
+      );
+      const totalSchBoosts = action.noBoostCard ? 0 : 1 + extraBoostMetaSch.extraCount;
+      let curSchVillain = preSchState.villain!;
+      let curSchLog = preSchState.log;
+      const drawnSchBoosts: CardInstance[] = [];
+      for (let i = 0; i < totalSchBoosts; i++) {
+        const b = drawTopEncounterCard(curSchVillain, curSchLog);
+        curSchVillain = b.villain;
+        curSchLog = b.log;
+        if (b.card) {
+          drawnSchBoosts.push({ ...b.card, faceDown: true });
+        }
+      }
+      const nextSchBoosts = [...curSchVillain.boostCards, ...drawnSchBoosts];
       const baseSch = (vCard?.scheme ?? 1) + attachSchBonus;
+      const schBoostNote =
+        extraBoostMetaSch.notes.length > 0 ? ` (${extraBoostMetaSch.notes.join(", ")})` : "";
       return {
-        ...state,
-        villain: { ...boost.villain, boostCards: nextBoosts },
+        ...preSchState,
+        villain: { ...curSchVillain, boostCards: nextSchBoosts },
         pendingActivation: {
           id: uid("act"),
           targetPlayerId: target.id,
           kind: "scheme",
           baseValue: baseSch,
-          boostCardUids: boostInst ? [boostInst.uid] : [],
+          boostCardUids: drawnSchBoosts.map((b) => b.uid),
           defenseMode: "undefended",
-          extraModifier: 0,
+          extraModifier: action.extraModifier ?? 0,
+          postActivationEffects: action.postActivationEffects,
         },
         log: pushLog(
-          boost.log,
-          state.villain.setName,
-          `CONSPIRA contra ${target.name} en Alter-Ego (PLA base: ${baseSch}) amb 1 carta d'Impuls! Revela i aplica l'amenaça.`,
+          curSchLog,
+          curSchVillain.setName,
+          `CONSPIRA contra ${target.name} en Alter-Ego (PLA base: ${baseSch}) amb ${drawnSchBoosts.length} carta(es) d'Impuls${schBoostNote}! Revela i aplica l'amenaça.`,
           "phase"
         ),
         updatedAt: now,
@@ -4939,16 +5031,21 @@ export function applyGameAction(
         }
       }
 
+      const newlyRevealedUids: string[] = [];
       if (action.revealBoosts) {
         nextVillain = {
           ...nextVillain,
-          boostCards: nextVillain.boostCards.map((bc) =>
-            boostUids.includes(bc.uid) ? { ...bc, faceDown: false } : bc
-          ),
+          boostCards: nextVillain.boostCards.map((bc) => {
+            if (boostUids.includes(bc.uid) && bc.faceDown) {
+              newlyRevealedUids.push(bc.uid);
+              return { ...bc, faceDown: false };
+            }
+            return bc;
+          }),
         };
       }
 
-      return {
+      let updatedActState: GameState = {
         ...state,
         villain: nextVillain,
         pendingActivation: {
@@ -4969,6 +5066,11 @@ export function applyGameAction(
         log: nextLog,
         updatedAt: now,
       };
+      // Onada B3: Execute ★ Boost: effects on newly flipped boost cards!
+      for (const bUid of newlyRevealedUids) {
+        updatedActState = applyBoostCardStarEffect(updatedActState, bUid, catalog);
+      }
+      return evaluateGameOutcome(updatedActState, catalog);
     }
 
     case "CANCEL_ACTIVATION": {
@@ -4977,16 +5079,40 @@ export function applyGameAction(
 
     case "RESOLVE_ACTIVATION": {
       if (!state.pendingActivation || !state.villain) return state;
-      const act = state.pendingActivation;
-      const targetPlayer = state.players.find((p) => p.id === act.targetPlayerId);
-      if (!targetPlayer) return { ...state, pendingActivation: null, updatedAt: now };
+
+      // Onada B3: If any boost cards were still face-down, reveal & apply their ★ Boost: effects first!
+      let workingState = state;
+      const unrevealedIds = workingState.villain!.boostCards
+        .filter((bc) => workingState.pendingActivation!.boostCardUids.includes(bc.uid) && bc.faceDown)
+        .map((bc) => bc.uid);
+      if (unrevealedIds.length > 0) {
+        workingState = {
+          ...workingState,
+          villain: {
+            ...workingState.villain!,
+            boostCards: workingState.villain!.boostCards.map((bc) =>
+              unrevealedIds.includes(bc.uid) ? { ...bc, faceDown: false } : bc
+            ),
+          },
+        };
+        for (const bUid of unrevealedIds) {
+          workingState = applyBoostCardStarEffect(workingState, bUid, catalog);
+        }
+      }
+
+      const act = workingState.pendingActivation!;
+      const curVillain = workingState.villain!;
+      const targetPlayer = workingState.players.find((p) => p.id === act.targetPlayerId);
+      if (!targetPlayer) return { ...workingState, pendingActivation: null, updatedAt: now };
 
       // Collect and reveal all boost cards of this activation (+ A7. Amplify, excluding E4 cancelled boosts!)
-      const actBoostCards = state.villain.boostCards.filter((bc) =>
+      const actBoostCards = curVillain.boostCards.filter((bc) =>
         act.boostCardUids.includes(bc.uid)
       );
       const cancelledBoosts = new Set(act.boostCancelledUids ?? []);
-      const amplifyPerBoost = countGlobalAmplifyIcons(state, catalog);
+      const putInPlaySet = new Set(act.boostPutInPlayUids ?? []);
+      const shuffledSet = new Set(act.boostShuffledUids ?? []);
+      const amplifyPerBoost = countGlobalAmplifyIcons(workingState, catalog);
       const boostSum = actBoostCards.reduce(
         (sum, bc) =>
           cancelledBoosts.has(bc.uid)
@@ -4996,12 +5122,21 @@ export function applyGameAction(
       );
       const totalPower = Math.max(0, act.baseValue + boostSum + act.extraModifier);
 
-      const vKw = getVillainKeywords(state.villain, catalog);
+      const vKw = getVillainKeywords(curVillain, catalog);
       const hasOverkill = vKw.overkill;
       const hasPiercing = vKw.piercing;
 
-      const discardedBoosts = actBoostCards.map((bc) => ({ ...bc, faceDown: false }));
-      const remainingBoosts = state.villain.boostCards.filter(
+      const discardedBoosts = actBoostCards
+        .filter((bc) => !putInPlaySet.has(bc.uid) && !shuffledSet.has(bc.uid))
+        .map((bc) => ({ ...bc, faceDown: false }));
+      const shuffledBackBoosts = actBoostCards
+        .filter((bc) => shuffledSet.has(bc.uid))
+        .map((bc) => ({ ...bc, faceDown: true }));
+      const nextEncounterDeck =
+        shuffledBackBoosts.length > 0
+          ? shuffle([...curVillain.encounterDeck, ...shuffledBackBoosts])
+          : curVillain.encounterDeck;
+      const remainingBoosts = curVillain.boostCards.filter(
         (bc) => !act.boostCardUids.includes(bc.uid)
       );
       const boostSummary =
@@ -5011,38 +5146,61 @@ export function applyGameAction(
             })`
           : "";
 
-      // SCHEME resolution (with E5 threatReduction!)
+      // SCHEME resolution (with E5 threatReduction + Onada B post-activation triggers!)
       if (act.kind === "scheme") {
         const netThreat = act.preventAllDamage
           ? 0
           : Math.max(0, totalPower - (act.threatReduction ?? 0));
-        const nextThreat = state.villain.mainSchemeThreat + netThreat;
-        const nextState: GameState = {
-          ...state,
+        const nextThreat = curVillain.mainSchemeThreat + netThreat;
+        let nextState: GameState = {
+          ...workingState,
           pendingActivation: null,
           villain: {
-            ...state.villain,
+            ...curVillain,
             mainSchemeThreat: nextThreat,
             boostCards: remainingBoosts,
-            encounterDiscard: [...discardedBoosts, ...state.villain.encounterDiscard],
+            encounterDeck: nextEncounterDeck,
+            encounterDiscard: [...discardedBoosts, ...curVillain.encounterDiscard],
           },
           log: pushLog(
-            state.log,
-            state.villain.setName,
+            workingState.log,
+            curVillain.setName,
             `resol la conspiració: +${netThreat} amenaça${boostSummary}${
               (act.threatReduction ?? 0) > 0 ? ` (-${act.threatReduction} reduïda)` : ""
-            } al Pla Principal (${nextThreat}/${state.villain.mainSchemeThreshold}).`,
+            } al Pla Principal (${nextThreat}/${curVillain.mainSchemeThreshold}).`,
             "phase"
           ),
           updatedAt: now,
         };
-        return evaluateGameOutcome(nextState, catalog);
+        const postSch = applyVillainPostActivationTriggers(
+          nextState,
+          act,
+          act.targetPlayerId,
+          0,
+          netThreat,
+          false,
+          catalog
+        );
+        nextState = evaluateGameOutcome(postSch.state, catalog);
+        if (postSch.triggerSurgeForPlayerId && nextState.villain) {
+          const sDrawn = drawTopEncounterCard(nextState.villain, nextState.log);
+          if (sDrawn.card) {
+            nextState = routeRevealedEncounter(
+              { ...nextState, villain: sDrawn.villain, log: sDrawn.log },
+              sDrawn.card,
+              postSch.triggerSurgeForPlayerId,
+              catalog
+            );
+          }
+        }
+        return nextState;
       }
 
       // ATTACK resolution (with E2 preventAllDamage & damageReduction!)
-      let players = [...state.players];
+      let players = [...workingState.players];
       let logMsg = "";
       let defenderTookZeroDamage = false;
+      let allyWasDefeated = false;
       const effectiveAttackPower = act.preventAllDamage
         ? 0
         : Math.max(0, totalPower - (act.damageReduction ?? 0));
@@ -5074,6 +5232,7 @@ export function applyGameAction(
           } else {
             const nextDmg = ally.damage + totalPower;
             const defeated = nextDmg >= allyMaxHp;
+            if (defeated) allyWasDefeated = true;
             const overkillExcess = hasOverkill && defeated ? Math.max(0, totalPower - allyRemHp) : 0;
 
             players = players.map((p) => {
@@ -5209,25 +5368,30 @@ export function applyGameAction(
       }
 
       let nextState: GameState = {
-        ...state,
+        ...workingState,
         pendingActivation: null,
         players,
         villain: {
-          ...state.villain,
+          ...curVillain,
           boostCards: remainingBoosts,
-          encounterDiscard: [...discardedBoosts, ...state.villain.encounterDiscard],
+          encounterDeck: nextEncounterDeck,
+          encounterDiscard: [...discardedBoosts, ...curVillain.encounterDiscard],
         },
-        log: pushLog(state.log, state.villain.setName, logMsg, "phase"),
+        log: pushLog(workingState.log, curVillain.setName, logMsg, "phase"),
         updatedAt: now,
       };
 
+      const resolvedHitPlayerId =
+        act.defenseMode === "hero" ? act.defenderPlayerId ?? targetPlayer.id : targetPlayer.id;
+      let resolvedActualDmg = 0;
+
       // GROUP 6: Post-attack & post-damage identity triggers (Deadpool, X-23, Spider-Ham, Bishop, Drax!)
       if (act.defenseMode !== "ally") {
-        const hitPlayerId =
-          act.defenseMode === "hero" ? act.defenderPlayerId ?? targetPlayer.id : targetPlayer.id;
-        const beforeP = state.players.find((p) => p.id === hitPlayerId);
+        const hitPlayerId = resolvedHitPlayerId;
+        const beforeP = workingState.players.find((p) => p.id === hitPlayerId);
         const afterP = nextState.players.find((p) => p.id === hitPlayerId);
         const actualDmg = beforeP && afterP ? Math.max(0, beforeP.hp - afterP.hp) : 0;
+        resolvedActualDmg = actualDmg;
         if (actualDmg > 0) {
           nextState = applyCheatDeathUpgrades(nextState, hitPlayerId, true, catalog);
           nextState = applyPlayerTookDamageIdentityTriggers(
@@ -5376,6 +5540,29 @@ export function applyGameAction(
               },
             };
           }
+        }
+      }
+
+      // Onada B1/B3/B4: Post-attack Villain & Boost/Treachery triggers (Ultron I, Green Goblin, Sabretooth, Stampede, Sonic Boom, Klaw's Vengeance...)
+      const postAtk = applyVillainPostActivationTriggers(
+        nextState,
+        act,
+        resolvedHitPlayerId,
+        resolvedActualDmg,
+        0,
+        allyWasDefeated,
+        catalog
+      );
+      nextState = evaluateGameOutcome(postAtk.state, catalog);
+      if (postAtk.triggerSurgeForPlayerId && nextState.villain) {
+        const sDrawn = drawTopEncounterCard(nextState.villain, nextState.log);
+        if (sDrawn.card) {
+          nextState = routeRevealedEncounter(
+            { ...nextState, villain: sDrawn.villain, log: sDrawn.log },
+            sDrawn.card,
+            postAtk.triggerSurgeForPlayerId,
+            catalog
+          );
         }
       }
 
@@ -6636,6 +6823,43 @@ export function applyGameAction(
       return { ...state, lastRevealedEncounter: null, updatedAt: now };
     }
 
+    case "RESOLVE_REVEALED_ENCOUNTER_EFFECT": {
+      const res = resolveRevealedEncounterEffect(state, catalog);
+      let nextSt = evaluateGameOutcome(res.state, catalog);
+      if (res.startVillainActivation) {
+        nextSt = applyGameAction(
+          nextSt,
+          {
+            type: "VILLAIN_ACTIVATE",
+            targetPlayerId: res.startVillainActivation.targetPlayerId,
+            forceKind: res.startVillainActivation.kind,
+            extraModifier: res.startVillainActivation.extraModifier,
+            noBoostCard: res.startVillainActivation.noBoostCard,
+            postActivationEffects: res.startVillainActivation.postActivationEffects,
+          },
+          catalog,
+          allCards
+        );
+      }
+      if (res.triggerSurgeForPlayerId && nextSt.villain) {
+        const drawn = drawTopEncounterCard(nextSt.villain, nextSt.log);
+        if (drawn.card) {
+          nextSt = routeRevealedEncounter(
+            { ...nextSt, villain: drawn.villain, log: drawn.log },
+            drawn.card,
+            res.triggerSurgeForPlayerId,
+            catalog
+          );
+        }
+      }
+      return { ...nextSt, updatedAt: now };
+    }
+
+    case "REMOVE_VILLAIN_ATTACHMENT": {
+      const nextSt = triggerRemoveVillainAttachment(state, action.playerId, action.cardUid, catalog);
+      return { ...evaluateGameOutcome(nextSt, catalog), updatedAt: now };
+    }
+
     case "CANCEL_REVEALED_ENCOUNTER": {
       const alert = state.lastRevealedEncounter;
       if (!alert) return state;
@@ -7350,14 +7574,16 @@ export function applyGameAction(
       if (!state.villain) return state;
       let revealedName = "";
       let boostIcons = 0;
+      let wasFaceDown = false;
       const boostCards = state.villain.boostCards.map((c) => {
         if (c.uid !== action.cardUid) return c;
         const info = catalog.byCode.get(c.code);
         revealedName = info?.name ?? c.code;
         boostIcons = info?.boost ?? 0;
+        wasFaceDown = c.faceDown;
         return { ...c, faceDown: false };
       });
-      return {
+      let nextSt: GameState = {
         ...state,
         villain: { ...state.villain, boostCards },
         log: revealedName
@@ -7369,6 +7595,13 @@ export function applyGameAction(
           : state.log,
         updatedAt: now,
       };
+      if (wasFaceDown) {
+        nextSt = evaluateGameOutcome(
+          applyBoostCardStarEffect(nextSt, action.cardUid, catalog),
+          catalog
+        );
+      }
+      return nextSt;
     }
 
     case "DISCARD_ALL_BOOSTS": {
@@ -7516,7 +7749,7 @@ export function applyGameAction(
       const perRound = calcThreat(scheme, numPlayers, "escalation_threat");
       const totalAdd = perRound + state.villain.accelerationTokens;
       const nextThreat = state.villain.mainSchemeThreat + totalAdd;
-      const nextState: GameState = {
+      let nextState: GameState = {
         ...state,
         villain: { ...state.villain, mainSchemeThreat: nextThreat },
         log: pushLog(
@@ -7527,6 +7760,8 @@ export function applyGameAction(
         ),
         updatedAt: now,
       };
+      // Onada B1: Main Scheme Step 1 Forced Responses (Taskmaster, Zola, Red Skull!)
+      nextState = applyMainSchemeStep1Triggers(nextState, catalog);
       return evaluateGameOutcome(nextState, catalog);
     }
 
@@ -8752,6 +8987,16 @@ export function applyGameAction(
     }
 
     case "RESOLVE_IDENTITY_MODAL": {
+      if (isVillainModalKey(state.pendingIdentityModal?.effectKey)) {
+        return evaluateGameOutcome(
+          resolveVillainModal(
+            state,
+            { selectedUids: action.selectedUids, optionId: action.optionId },
+            catalog
+          ),
+          catalog
+        );
+      }
       return resolveIdentityModal(
         state,
         { selectedUids: action.selectedUids, optionId: action.optionId },
