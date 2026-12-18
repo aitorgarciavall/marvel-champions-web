@@ -2183,6 +2183,44 @@ export function GameTable({
                           📦 Apartades: {player.setAsideCards!.length}
                         </span>
                       )}
+                      {player.obligations.map((ob) => {
+                        const obInfo = catalog.byCode.get(ob.code);
+                        return (
+                          <span
+                            key={ob.uid}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-950/90 border border-rose-400/80 text-[10px] font-black text-rose-100"
+                            title="Obligació activa en joc"
+                          >
+                            📋 {obInfo?.name ?? ob.code}
+                            {obInfo && (
+                              <button
+                                type="button"
+                                onClick={() => setModalCard(obInfo)}
+                                className="px-1 rounded bg-slate-900 text-sky-300 cursor-pointer"
+                                title="Veure obligació"
+                              >
+                                👁️
+                              </button>
+                            )}
+                            {editable && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onDispatch({
+                                    type: "DISCARD_OBLIGATION",
+                                    playerId: player.id,
+                                    cardUid: ob.uid,
+                                  })
+                                }
+                                className="px-1 rounded bg-rose-800 hover:bg-rose-700 text-white cursor-pointer"
+                                title="Descartar obligació"
+                              >
+                                ✕
+                              </button>
+                            )}
+                          </span>
+                        );
+                      })}
                       {player.alterEgoCode === "14001b" &&
                         (isNamedCharacterInPlay(state, "Wanda Maximoff", catalog) ||
                           isNamedCharacterInPlay(state, "Scarlet Witch", catalog)) && (

@@ -328,6 +328,8 @@ export interface PendingEventTargetState {
   stunTarget?: boolean;
   confuseTarget?: boolean;
   bonusDraw?: number;
+  onDefeatRemoveThreat?: number;
+  onDefeatDraw?: number;
   note?: string;
 }
 

@@ -31,8 +31,10 @@ import {
   getCardHealAbility,
   getCardReadyHeroAbility,
   getCardResourceAbility,
+  getCardResourceRequirement,
   getCardResources,
   getCardStatModifiers,
+  getCardTraitRequirement,
   getDamagePreventionInfo,
   getEncounterTriggeredActivation,
   getEventAutoEffect,
@@ -863,6 +865,7 @@ export type GameAction =
   | { type: "USE_CHAOS_CONTROL"; playerId: string; boostCardUid: string }
   | { type: "PLAY_TOP_DECK_CARD"; playerId: string }
   | { type: "USE_UPGRADE_ACTION"; playerId: string; cardUid: string; actionId: string }
+  | { type: "DISCARD_OBLIGATION"; playerId: string; cardUid: string; removeFromGame?: boolean }
   | { type: "SEND_CHAT"; actor: string; message: string };
 
 function pushLog(
@@ -1006,7 +1009,7 @@ function evaluateGameOutcome(state: GameState, catalog: CardCatalogIndex): GameS
   let next = state;
   const villain = next.villain!;
 
-  // 1. Villain HP <= 0 -> auto-advance stage or Victory!
+  // 1. Villain HP <= 0 -> auto-advance stage (with Toughness, Stalwart cleanup & When Revealed alert!) or Victory!
   if (villain.hp <= 0) {
     if (villain.currentStageIndex < villain.villainStages.length - 1) {
       const nextIdx = villain.currentStageIndex + 1;
@@ -1014,6 +1017,18 @@ function evaluateGameOutcome(state: GameState, catalog: CardCatalogIndex): GameS
       const numPlayers = Math.max(1, next.players.length);
       const nextHp =
         (nextCard?.health ?? 18) * (nextCard?.health_per_hero !== false ? numPlayers : 1);
+      const gainsTough = hasToughnessKeyword(nextCard);
+      const gainsStalwart = hasStalwartKeyword(nextCard);
+      const nextStatus: StatusTokens = {
+        ...villain.status,
+        tough: gainsTough ? true : villain.status.tough,
+        stunned: gainsStalwart ? false : villain.status.stunned,
+        stunnedCount: gainsStalwart ? 0 : villain.status.stunnedCount,
+        confused: gainsStalwart ? false : villain.status.confused,
+        confusedCount: gainsStalwart ? 0 : villain.status.confusedCount,
+      };
+      const hasWR = hasWhenRevealedEffect(nextCard);
+      const firstP = next.players[next.firstPlayerIndex % Math.max(1, next.players.length)];
       next = {
         ...next,
         villain: {
@@ -1021,11 +1036,29 @@ function evaluateGameOutcome(state: GameState, catalog: CardCatalogIndex): GameS
           currentStageIndex: nextIdx,
           hp: nextHp,
           maxHp: nextHp,
+          status: nextStatus,
         },
+        lastRevealedEncounter:
+          hasWR && nextCard && firstP
+            ? {
+                id: uid("rev"),
+                code: nextCard.code,
+                playerId: firstP.id,
+                playerName: firstP.name,
+                playerWasAlterEgo: firstP.isAlterEgo,
+                isShadowOfThePast: false,
+                hasSurge: false,
+                hasPeril: false,
+              }
+            : next.lastRevealedEncounter,
         log: pushLog(
           next.log,
           villain.setName,
-          `ha arribat a 0 PV! Avança automàticament a la Fase ${nextCard?.stage ?? nextIdx + 1} (${nextHp} PV).`,
+          `ha arribat a 0 PV! Avança automàticament a la Fase ${nextCard?.stage ?? nextIdx + 1} (${nextHp} PV)${
+            gainsTough ? " · 🛡️ Entra amb DUR!" : ""
+          }${gainsStalwart ? " · Fermesa neteja estats!" : ""}${
+            hasWR ? " · ⚠️ Resol el seu «Cuando se revele»!" : ""
+          }`,
           "phase"
         ),
       };
@@ -1044,7 +1077,7 @@ function evaluateGameOutcome(state: GameState, catalog: CardCatalogIndex): GameS
     }
   }
 
-  // 2. Main Scheme reached threshold -> Defeat if final stage, else alert!
+  // 2. Main Scheme reached threshold -> Defeat if final stage, else AUTO-ADVANCE to next Main Scheme stage!
   const v2 = next.villain!;
   if (
     v2.mainSchemeThreshold > 0 &&
@@ -1064,12 +1097,41 @@ function evaluateGameOutcome(state: GameState, catalog: CardCatalogIndex): GameS
         ),
       };
     } else {
+      const nextMsIdx = v2.currentMainSchemeIndex + 1;
+      const nextScheme = catalog.byCode.get(v2.mainSchemeStages[nextMsIdx]);
+      const numPlayers = Math.max(1, next.players.length);
+      const startThreat = calcThreat(nextScheme, numPlayers, "base_threat");
+      const maxThreat = calcThreat(nextScheme, numPlayers, "threat") || 7 * numPlayers;
+      const hasWR = hasWhenRevealedEffect(nextScheme);
+      const firstP = next.players[next.firstPlayerIndex % numPlayers];
       next = {
         ...next,
+        villain: {
+          ...v2,
+          currentMainSchemeIndex: nextMsIdx,
+          mainSchemeThreat: startThreat,
+          mainSchemeThreshold: maxThreat,
+          mainSchemeFlipped: false,
+        },
+        lastRevealedEncounter:
+          hasWR && nextScheme && firstP
+            ? {
+                id: uid("rev"),
+                code: nextScheme.code,
+                playerId: firstP.id,
+                playerName: firstP.name,
+                playerWasAlterEgo: firstP.isAlterEgo,
+                isShadowOfThePast: false,
+                hasSurge: false,
+                hasPeril: false,
+              }
+            : next.lastRevealedEncounter,
         log: pushLog(
           next.log,
           "Pla Principal",
-          `⚠️ El Pla Principal ha arribat al límit (${v2.mainSchemeThreat}/${v2.mainSchemeThreshold})! Prem «Següent Pla →» per avançar-lo.`,
+          `🚨 Pla completat! Avança automàticament a "${nextScheme?.name ?? `Fase ${nextMsIdx + 1}`}" (${startThreat}/${maxThreat} amenaça)${
+            hasWR ? " · ⚠️ Resol el seu «Cuando se revele»!" : ""
+          }`,
           "phase"
         ),
       };
@@ -1912,6 +1974,85 @@ function routeRevealedEncounter(
     };
   }
 
+  // BUG #1: Obligations -> give to matching owner player's obligations zone & prompt the 2 official choices!
+  if (info?.type_code === "obligation") {
+    const enText = (info.real_text || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    const esText = cleanCardText(info.text || info.real_text || "");
+    const ownerPlayer =
+      baseState.players.find((p) => {
+        const aeName = (catalog.byCode.get(p.alterEgoCode)?.real_name || "").toLowerCase();
+        const heroSet = catalog.byCode.get(p.heroCode)?.card_set_code;
+        return (
+          (heroSet && info.card_set_code === heroSet) ||
+          (aeName && enText.toLowerCase().includes(`give to the ${aeName} player`))
+        );
+      }) ??
+      baseState.players.find((p) => p.id === playerId) ??
+      baseState.players[0];
+
+    const isChoiceObligation = /exhaust .*remove .* from the game/i.test(enText);
+    const bullets = esText.split("•").map((s) => s.trim()).filter(Boolean);
+    const opt2Desc = bullets.length >= 2 ? bullets[bullets.length - 1] : esText;
+
+    const obModal = ownerPlayer
+      ? {
+          id: uid("obm"),
+          playerId: ownerPlayer.id,
+          cardCode: info.code,
+          cardName: info.name,
+          title: `📋 Obligació: ${info.name}`,
+          subtitle: isChoiceObligation
+            ? "Tria com resoldre aquesta Obligació:"
+            : "Aquesta Obligació entra activa a la teva zona d'obligacions:",
+          mode: "choose_option" as const,
+          effectKey: `obligation:${revealed.uid}`,
+          options: isChoiceObligation
+            ? [
+                {
+                  id: "exhaust_ae_remove",
+                  label: "🔄 Girar a Alter-Ego i esgotar → Retirar del joc",
+                  description: ownerPlayer.identityExhausted
+                    ? "La identitat ja està esgotada (no disponible)"
+                    : "Retira aquesta obligació de la partida permanentment",
+                  disabled: ownerPlayer.identityExhausted,
+                },
+                {
+                  id: "accept_penalty",
+                  label: "⚠️ Acceptar la 2a opció (penalització)",
+                  description: opt2Desc.slice(0, 160),
+                },
+              ]
+            : [
+                {
+                  id: "accept_penalty",
+                  label: "📋 Mantenir activa a la zona d'obligacions",
+                  description: esText.slice(0, 160),
+                },
+              ],
+        }
+      : null;
+
+    const nextPlayers = baseState.players.map((p) =>
+      p.id === ownerPlayer?.id ? { ...p, obligations: [...p.obligations, revealed] } : p
+    );
+
+    return {
+      ...baseState,
+      players: nextPlayers,
+      pendingIdentityModal: baseState.pendingIdentityModal ?? obModal,
+      queuedIdentityModals:
+        baseState.pendingIdentityModal && obModal
+          ? [...(baseState.queuedIdentityModals ?? []), obModal]
+          : baseState.queuedIdentityModals,
+      log: pushLog(
+        baseState.log,
+        ownerPlayer?.name ?? actorName,
+        `📋 revela l'Obligació "${cardName}" → lliurada a ${ownerPlayer?.name ?? actorName} per triar opció!`,
+        "phase"
+      ),
+    };
+  }
+
   const formEffectTag = triggered.villainAttack
     ? " · ⚔️ El vilà t'ataca!"
     : triggered.villainScheme
@@ -2163,7 +2304,7 @@ export function applyGameAction(
             code: vc.code,
             hp: vHp,
             maxHp: vHp,
-            status: emptyStatus(),
+            status: hasToughnessKeyword(vc) ? { ...emptyStatus(), tough: true } : emptyStatus(),
             active: idx === 0,
           };
         });
@@ -2422,7 +2563,7 @@ export function applyGameAction(
         currentStageIndex: 0,
         hp: villainMaxHp,
         maxHp: villainMaxHp,
-        status: emptyStatus(),
+        status: hasToughnessKeyword(firstVillain) ? { ...emptyStatus(), tough: true } : emptyStatus(),
         extraVillains,
         attachments: [],
         boostCards: [],
@@ -2926,6 +3067,89 @@ export function applyGameAction(
             updatedAt: now,
           };
         }
+
+        // BUG #8: Identity trait prerequisite check (e.g. "Play only if your identity has the [[Avenger]] trait")
+        const reqTraits = getCardTraitRequirement(targetInfo);
+        if (reqTraits && reqTraits.length > 0) {
+          const activeId = catalog.byCode.get(getActiveIdentityCode(player));
+          const allIdentityTraits = [
+            activeId?.real_traits ?? "",
+            activeId?.traits ?? "",
+            ...player.playArea
+              .filter((c) => !c.faceDown && !c.attachedToUid)
+              .map((c) => {
+                const ci = catalog.byCode.get(c.code);
+                return `${ci?.real_text ?? ""} ${ci?.real_traits ?? ""}`;
+              }),
+          ]
+            .join(" ")
+            .toLowerCase();
+          const hasAnyReqTrait = reqTraits.some((t) => allIdentityTraits.includes(t.toLowerCase()));
+          if (!hasAnyReqTrait) {
+            return {
+              ...state,
+              log: pushLog(
+                state.log,
+                player.name,
+                `⚠️ "${targetInfo.name}" requereix el tret [[${reqTraits.join(" / ")}]] a la teva identitat!`,
+                "system"
+              ),
+              updatedAt: now,
+            };
+          }
+        }
+
+        // BUG #4 & #5: Pre-play validation for Event mandatory exhaust card (Hawkeye's Bow!) & mandatory target (minion/sideScheme)!
+        if (targetInfo.type_code === "event") {
+          const preEv = getEventAutoEffect(targetInfo);
+          if (preEv?.requiresExhaustCardName) {
+            const reqName = preEv.requiresExhaustCardName.toLowerCase();
+            const readyCard = player.playArea.find(
+              (c) =>
+                !c.exhausted &&
+                (catalog.byCode.get(c.code)?.real_name || "").toLowerCase() === reqName
+            );
+            if (!readyCard) {
+              return {
+                ...state,
+                log: pushLog(
+                  state.log,
+                  player.name,
+                  `⚠️ Per jugar "${targetInfo.name}" necessites "${preEv.requiresExhaustCardName}" preparat en joc!`,
+                  "system"
+                ),
+                updatedAt: now,
+              };
+            }
+          }
+          if (preEv?.targetScope === "minion") {
+            const hasMinion = state.players.some((p) => p.engagedMinions.length > 0);
+            if (!hasMinion) {
+              return {
+                ...state,
+                log: pushLog(
+                  state.log,
+                  player.name,
+                  `⚠️ No pots jugar "${targetInfo.name}": no hi ha cap sequaç en joc!`,
+                  "system"
+                ),
+                updatedAt: now,
+              };
+            }
+          }
+          if (preEv?.targetScope === "sideScheme" && (state.villain?.sideSchemes.length ?? 0) === 0) {
+            return {
+              ...state,
+              log: pushLog(
+                state.log,
+                player.name,
+                `⚠️ No pots jugar "${targetInfo.name}": no hi ha cap pla secundari en joc!`,
+                "system"
+              ),
+              updatedAt: now,
+            };
+          }
+        }
       }
 
       const uniquePayUids = Array.from(new Set(action.paymentCardUids)).filter(
@@ -2959,6 +3183,54 @@ export function applyGameAction(
           updatedAt: now,
         };
       }
+
+      // BUG #8: Validate explicit resource Requirement ([energy], [mental][mental], [physical]...)
+      if (!action.freePlay) {
+        const resReq = getCardResourceRequirement(targetInfo);
+        if (resReq) {
+          const paidE =
+            player.resourcePool.energy +
+            paymentCards.reduce((s, c) => s + getCardResources(catalog.byCode.get(c.code)).energy, 0);
+          const paidP =
+            player.resourcePool.physical +
+            paymentCards.reduce((s, c) => s + getCardResources(catalog.byCode.get(c.code)).physical, 0);
+          const paidM =
+            player.resourcePool.mental +
+            paymentCards.reduce((s, c) => s + getCardResources(catalog.byCode.get(c.code)).mental, 0);
+          const paidW =
+            player.resourcePool.wild +
+            paymentCards.reduce((s, c) => s + getCardResources(catalog.byCode.get(c.code)).wild, 0) +
+            (action.bonusResources ?? 0);
+          const deficit =
+            Math.max(0, resReq.energy - paidE) +
+            Math.max(0, resReq.physical - paidP) +
+            Math.max(0, resReq.mental - paidM);
+          if (deficit > paidW) {
+            const reqLabel = `${"⚡".repeat(resReq.energy)}${"✊".repeat(resReq.physical)}${"🧠".repeat(resReq.mental)}`;
+            return {
+              ...state,
+              log: pushLog(
+                state.log,
+                player.name,
+                `⚠️ "${targetInfo.name}" exigeix pagar el requisit de recurs ${reqLabel}!`,
+                "system"
+              ),
+              updatedAt: now,
+            };
+          }
+        }
+      }
+
+      // BUG #4: Track named in-play card that must be exhausted as cost (e.g., Hawkeye's Bow for arrows)
+      const preEvCost = targetInfo.type_code === "event" ? getEventAutoEffect(targetInfo) : null;
+      const exhaustCostCardUid = preEvCost?.requiresExhaustCardName
+        ? player.playArea.find(
+            (c) =>
+              !c.exhausted &&
+              (catalog.byCode.get(c.code)?.real_name || "").toLowerCase() ===
+                preEvCost.requiresExhaustCardName!.toLowerCase()
+          )?.uid
+        : undefined;
 
       const spentSet = new Set([action.cardUid, ...paymentCards.map((c) => c.uid)]);
       const discardedPayments = paymentCards.map((c) => ({ ...c, exhausted: false }));
@@ -3511,9 +3783,9 @@ export function applyGameAction(
         }
       }
 
-      // Automatic resolution for Heal events (e.g. First Aid: heal 2 damage from any character)
+      // Automatic resolution for Heal events (e.g. First Aid, Second Wind with [mental] bonus!)
       if (isEvent) {
-        const evHeal = getEventHealInfo(targetInfo);
+        const evHeal = getEventHealInfo(targetInfo, paidRes);
         if (evHeal) {
           const damagedAllies = evHeal.allowAllies
             ? afterPlayState.players.flatMap((p) =>
@@ -3651,8 +3923,27 @@ export function applyGameAction(
                 stunTarget: evEff.stunTarget,
                 confuseTarget: evEff.confuseTarget,
                 bonusDraw: evEff.bonusDraw,
+                onDefeatRemoveThreat: evEff.onDefeatRemoveThreat,
+                onDefeatDraw: evEff.onDefeatDraw,
                 note: evEff.note,
               };
+
+              // BUG #4: Exhaust mandatory named card (e.g., Hawkeye's Bow) when playing the arrow!
+              if (exhaustCostCardUid) {
+                afterPlayState = {
+                  ...afterPlayState,
+                  players: afterPlayState.players.map((p) =>
+                    p.id === updatedPlayer.id
+                      ? {
+                          ...p,
+                          playArea: p.playArea.map((c) =>
+                            c.uid === exhaustCostCardUid ? { ...c, exhausted: true } : c
+                          ),
+                        }
+                      : p
+                  ),
+                };
+              }
 
               if (evEff.targetScope === "villain") {
                 if (evEff.isAttack && guardMinion) {
@@ -5723,6 +6014,8 @@ export function applyGameAction(
           }
         }
 
+        const stageBefore = state.villain.currentStageIndex;
+        const outcomeBefore = state.outcome;
         let nextState: GameState = {
           ...state,
           pendingEventTarget: null,
@@ -5734,6 +6027,57 @@ export function applyGameAction(
           ranged: ev.ranged,
           attacker: ev.isAttack ? { kind: "hero", playerId: actor.id } : undefined,
         });
+
+        // BUG #7: Check if target enemy was defeated to trigger conditional onDefeat effects (Stealth Strike -2 threat, etc.)!
+        const targetWasDefeated =
+          target.kind === "minion"
+            ? !nextState.players
+                .find((p) => p.id === target.ownerPlayerId)
+                ?.engagedMinions.some((m) => m.uid === target.cardUid)
+            : Boolean(
+                nextState.villain &&
+                  (nextState.villain.currentStageIndex > stageBefore ||
+                    (outcomeBefore === "ongoing" && nextState.outcome === "victory"))
+              );
+
+        if (targetWasDefeated && ev.onDefeatDraw && ev.onDefeatDraw > 0) {
+          const actP = nextState.players.find((p) => p.id === actor.id);
+          if (actP) {
+            const dr = drawFromPlayerDeck(actP, ev.onDefeatDraw, nextState.log, nextState.villain);
+            nextState = {
+              ...nextState,
+              players: nextState.players.map((p) => (p.id === actor.id ? dr.player : p)),
+              villain: dr.villain,
+              log: pushLog(dr.log, ev.cardName, `🃏 Enemic derrotat → ${actor.name} roba ${ev.onDefeatDraw} carta(es)!`),
+            };
+          }
+        }
+        if (targetWasDefeated && ev.onDefeatRemoveThreat && ev.onDefeatRemoveThreat > 0 && nextState.villain) {
+          if (nextState.villain.sideSchemes.length === 0) {
+            nextState = removeThreatFromTarget(
+              nextState,
+              { kind: "mainScheme" },
+              ev.onDefeatRemoveThreat,
+              `${actor.name} (${ev.cardName})`,
+              catalog
+            );
+          } else {
+            nextState = {
+              ...nextState,
+              pendingEventTarget: {
+                id: uid("ev"),
+                playerId: actor.id,
+                cardCode: ev.cardCode,
+                cardName: ev.cardName,
+                kind: "thwart",
+                targetScope: "scheme",
+                amount: ev.onDefeatRemoveThreat,
+                isThwart: false,
+                note: `${ev.cardName} (Enemic derrotat → -${ev.onDefeatRemoveThreat} amenaça)`,
+              },
+            };
+          }
+        }
 
         // Apply optional Stun / Confuse status to surviving enemy
         if ((ev.stunTarget || ev.confuseTarget) && nextState.villain) {
@@ -6746,6 +7090,18 @@ export function applyGameAction(
       const numPlayers = Math.max(1, state.players.length);
       const nextHp =
         (nextCard?.health ?? 18) * (nextCard?.health_per_hero !== false ? numPlayers : 1);
+      const gainsTough = hasToughnessKeyword(nextCard);
+      const gainsStalwart = hasStalwartKeyword(nextCard);
+      const nextStatus: StatusTokens = {
+        ...state.villain.status,
+        tough: gainsTough ? true : state.villain.status.tough,
+        stunned: gainsStalwart ? false : state.villain.status.stunned,
+        stunnedCount: gainsStalwart ? 0 : state.villain.status.stunnedCount,
+        confused: gainsStalwart ? false : state.villain.status.confused,
+        confusedCount: gainsStalwart ? 0 : state.villain.status.confusedCount,
+      };
+      const hasWR = hasWhenRevealedEffect(nextCard);
+      const firstP = state.players[state.firstPlayerIndex % Math.max(1, state.players.length)];
       return {
         ...state,
         villain: {
@@ -6753,11 +7109,27 @@ export function applyGameAction(
           currentStageIndex: nextIdx,
           hp: nextHp,
           maxHp: nextHp,
+          status: nextStatus,
         },
+        lastRevealedEncounter:
+          hasWR && nextCard && firstP
+            ? {
+                id: uid("rev"),
+                code: nextCard.code,
+                playerId: firstP.id,
+                playerName: firstP.name,
+                playerWasAlterEgo: firstP.isAlterEgo,
+                isShadowOfThePast: false,
+                hasSurge: false,
+                hasPeril: false,
+              }
+            : state.lastRevealedEncounter,
         log: pushLog(
           state.log,
           state.villain.setName,
-          `avança a la Fase ${nextCard?.stage ?? nextIdx + 1}! Nova vida: ${nextHp} PV.`,
+          `avança a la Fase ${nextCard?.stage ?? nextIdx + 1}! Nova vida: ${nextHp} PV${
+            gainsTough ? " · 🛡️ Entra amb DUR!" : ""
+          }${hasWR ? " · ⚠️ Resol el seu «Cuando se revele»!" : ""}.`,
           "phase"
         ),
         updatedAt: now,
@@ -8053,10 +8425,13 @@ export function applyGameAction(
         };
       });
 
-      // 2. Recipient draws card(s)
+      // 2. Recipient draws card(s) (and optional self-heal like Steve's Apartment!)
       const recNow = workingPlayers.find((p) => p.id === recipient.id)!;
       const drawn = drawFromPlayerDeck(recNow, ability.amount, state.log, state.villain);
-      workingPlayers = workingPlayers.map((p) => (p.id === recipient.id ? drawn.player : p));
+      const finalRec = ability.healSelf
+        ? { ...drawn.player, hp: Math.min(drawn.player.maxHp, drawn.player.hp + ability.healSelf) }
+        : drawn.player;
+      workingPlayers = workingPlayers.map((p) => (p.id === recipient.id ? finalRec : p));
 
       return {
         ...state,
@@ -8067,7 +8442,9 @@ export function applyGameAction(
           player.name,
           `usa "${cardInfo.name}" → ${
             recipient.id !== player.id ? `${recipient.name} roba` : "roba"
-          } ${ability.amount} ${ability.amount === 1 ? "carta" : "cartes"}!`
+          } ${ability.amount} ${ability.amount === 1 ? "carta" : "cartes"}${
+            ability.healSelf ? ` i cura +${ability.healSelf} PV` : ""
+          }!`
         ),
         updatedAt: now,
       };
@@ -8507,6 +8884,36 @@ export function applyGameAction(
         }
       }
       return evaluateGameOutcome(nextSt, catalog);
+    }
+
+    case "DISCARD_OBLIGATION": {
+      const target = state.players.find((p) => p.id === action.playerId);
+      const ob = target?.obligations.find((c) => c.uid === action.cardUid);
+      if (!target || !ob) return state;
+      const obInfo = catalog.byCode.get(ob.code);
+      return {
+        ...state,
+        players: state.players.map((p) =>
+          p.id === target.id
+            ? { ...p, obligations: p.obligations.filter((c) => c.uid !== ob.uid) }
+            : p
+        ),
+        villain:
+          state.villain && !action.removeFromGame
+            ? {
+                ...state.villain,
+                encounterDiscard: [{ ...ob, faceDown: false }, ...state.villain.encounterDiscard],
+              }
+            : state.villain,
+        log: pushLog(
+          state.log,
+          target.name,
+          action.removeFromGame
+            ? `retira l'obligació "${obInfo?.name ?? ob.code}" de la partida.`
+            : `descarta l'obligació "${obInfo?.name ?? ob.code}" al descart d'encontres.`
+        ),
+        updatedAt: now,
+      };
     }
 
     case "SEND_CHAT": {

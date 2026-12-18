@@ -1087,6 +1087,9 @@ export interface EventAutoEffect {
   stunTarget?: boolean;
   confuseTarget?: boolean;
   bonusDraw?: number;
+  requiresExhaustCardName?: string;
+  onDefeatRemoveThreat?: number;
+  onDefeatDraw?: number;
   note?: string;
 }
 
@@ -1112,6 +1115,17 @@ export function getEventAutoEffect(
 
   const isAttack = /\(attack\)/i.test(en);
   const isThwart = /\(thwart\)/i.test(en);
+
+  // Detect mandatory exhaust cost of a specific in-play card (e.g. "Exhaust Hawkeye's Bow → deal 6 damage...")
+  let requiresExhaustCardName: string | undefined;
+  const preArrow = en.includes("→") ? en.split("→")[0].trim() : "";
+  const exhNamed = preArrow.match(/\b[Ee]xhaust\s+([A-Z][A-Za-z0-9' -]{2,32}?)(?:\s+and\b|\s*$)/);
+  if (exhNamed) {
+    const candidate = exhNamed[1].trim();
+    if (!/^(?:your hero|your identity|an ally|a character|this card)$/i.test(candidate)) {
+      requiresExhaustCardName = candidate;
+    }
+  }
 
   // 1. Targeted Damage Event (Attack)
   const dmgMatch = en.match(/deal (\d+) damage to (an enemy|a minion|the villain)\b/i);
@@ -1187,6 +1201,31 @@ export function getEventAutoEffect(
       confuseTarget = true;
     }
 
+    // Conditional "If that enemy is defeated by this attack, remove X threat from a scheme / draw X" (Stealth Strike, Chase Them Down, etc.)
+    let onDefeatRemoveThreat: number | undefined;
+    let onDefeatDraw: number | undefined;
+    const defThw = en.match(
+      /if (?:that enemy|this attack) (?:is defeated|defeats (?:that|an) enemy)[^.]*remove (\d+) threat from a scheme/i
+    );
+    if (defThw) onDefeatRemoveThreat = parseInt(defThw[1], 10);
+    const defDraw = en.match(
+      /if (?:that enemy|this attack) (?:is defeated|defeats (?:that|an) enemy)[^.]*draw (\d+) card/i
+    );
+    if (defDraw) onDefeatDraw = parseInt(defDraw[1], 10);
+
+    // Drop Kick: if paid using ONLY [physical] resources -> stun + draw 1!
+    if (
+      /if you paid for this card using only \[physical\] resources,\s*stun that enemy and draw 1 card/i.test(en) &&
+      paidResources &&
+      paidResources.energy === 0 &&
+      paidResources.mental === 0 &&
+      (paidResources.physical > 0 || paidResources.wild > 0)
+    ) {
+      stunTarget = true;
+      bonusDraw = Math.max(bonusDraw, 1);
+      notes.push("Només ✊: Atordir + Robar 1!");
+    }
+
     return {
       kind: "attack",
       targetScope,
@@ -1199,6 +1238,9 @@ export function getEventAutoEffect(
       stunTarget,
       confuseTarget,
       bonusDraw: bonusDraw || undefined,
+      requiresExhaustCardName,
+      onDefeatRemoveThreat,
+      onDefeatDraw,
       note: notes.length > 0 ? notes.join(" · ") : undefined,
     };
   }
@@ -1802,11 +1844,13 @@ export interface CardDrawAbility {
   oncePerRound: boolean;
   formOnly?: "hero" | "alter_ego";
   canTargetAnyPlayer: boolean;
+  healSelf?: number;
 }
 
 /**
  * Detects table/identity "draw card" action abilities targeting a chosen player
- * (Avengers Mansion, Carol Danvers Commander, Mission Team B, Kurt's Chapel, etc.).
+ * (Avengers Mansion, Carol Danvers Commander, Mission Team B, Kurt's Chapel)
+ * OR self-draw supports (The Golden City +2, Steve's Apartment +1 & heal 1, etc.).
  */
 export function getCardDrawAbility(card?: CardData): CardDrawAbility | null {
   if (!card || !["hero", "alter_ego", "support", "upgrade"].includes(card.type_code)) return null;
@@ -1819,7 +1863,14 @@ export function getCardDrawAbility(card?: CardData): CardDrawAbility | null {
       en
     ) ||
     /Action:[^.]*choose a player\.\s*that player draws? (\d+) card/i.test(en);
-  if (!isTargetDraw) return null;
+
+  // Also match simple self-draw Support actions without discard/resource/damage cost (The Golden City, Steve's Apartment, etc.)
+  const isSimpleSelfSupportDraw =
+    card.type_code === "support" &&
+    /(?:Hero |Alter-Ego )?Action:\s*Exhaust [^→.]+→\s*draw (\d+) cards?/i.test(en) &&
+    !/discard|spend|remove \d+|take \d+ damage/i.test(en.split("→")[0] || "");
+
+  if (!isTargetDraw && !isSimpleSelfSupportDraw) return null;
 
   const amtMatch = en.match(/(?:draws?|to draw) (\d+) card/i);
   const amount = amtMatch ? parseInt(amtMatch[1], 10) : 1;
@@ -1831,14 +1882,20 @@ export function getCardDrawAbility(card?: CardData): CardDrawAbility | null {
   }
 
   const requiresExhaust = /\bexhaust\b/i.test(en);
-  const oncePerRound = !requiresExhaust && (/limit once per round/i.test(en) || card.type_code === "alter_ego" || card.type_code === "hero");
+  const oncePerRound =
+    !requiresExhaust &&
+    (/limit once per round/i.test(en) || card.type_code === "alter_ego" || card.type_code === "hero");
+
+  const healAfter = en.match(/draw \d+ cards? and heal (\d+) damage/i);
+  const healSelf = healAfter ? parseInt(healAfter[1], 10) : undefined;
 
   return {
     amount,
     requiresExhaust,
     oncePerRound,
     formOnly,
-    canTargetAnyPlayer: true,
+    canTargetAnyPlayer: isTargetDraw,
+    healSelf,
   };
 }
 
@@ -1896,9 +1953,12 @@ export function getCardHealAbility(card?: CardData): CardHealAbility | null {
 }
 
 /**
- * Detects targeted Heal event cards (e.g. First Aid: "Heal 2 damage from any character.").
+ * Detects targeted Heal event cards (e.g. First Aid, Second Wind with [mental] bonus).
  */
-export function getEventHealInfo(card?: CardData): {
+export function getEventHealInfo(
+  card?: CardData,
+  paidResources?: { energy: number; physical: number; mental: number; wild: number }
+): {
   amount: number;
   canTargetAnyPlayer: boolean;
   allowAllies: boolean;
@@ -1912,12 +1972,56 @@ export function getEventHealInfo(card?: CardData): {
     /heal (\d+) damage from (any character|any friendly character|a friendly character|an identity|a hero)/i
   );
   if (!m) return null;
+  let amount = parseInt(m[1], 10);
+  const paidBonus = en.match(
+    /\((\d+) damage instead if you paid for this card using (?:a |an )?\[(energy|physical|mental)\]/i
+  );
+  if (paidBonus && paidResources) {
+    const req = paidBonus[2].toLowerCase() as "energy" | "physical" | "mental";
+    if (paidResources[req] > 0 || paidResources.wild > 0) {
+      amount = parseInt(paidBonus[1], 10);
+    }
+  }
   const targetStr = m[2].toLowerCase();
   return {
-    amount: parseInt(m[1], 10),
+    amount,
     canTargetAnyPlayer: true,
     allowAllies: targetStr.includes("character"),
   };
+}
+
+/**
+ * BUG #8: Detects explicit resource Requirements on player cards
+ * (e.g. "Requirement ([energy])", "Requirement ([mental][mental])", "Requirement ([physical])").
+ */
+export function getCardResourceRequirement(
+  card?: CardData
+): { energy: number; physical: number; mental: number } | null {
+  if (!card) return null;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  const m = en.match(/Requirement\s*\(([^)]+)\)/i);
+  if (!m) return null;
+  const inside = m[1];
+  const energy = (inside.match(/\[energy\]/gi) || []).length;
+  const physical = (inside.match(/\[physical\]/gi) || []).length;
+  const mental = (inside.match(/\[mental\]/gi) || []).length;
+  if (energy + physical + mental === 0) return null;
+  return { energy, physical, mental };
+}
+
+/**
+ * BUG #8: Detects identity trait prerequisites on player cards
+ * (e.g. "Play only if your identity has the [[Avenger]] trait", "Play only if your hero has the [[PSIONIC]] trait").
+ */
+export function getCardTraitRequirement(card?: CardData): string[] | null {
+  if (!card) return null;
+  const en = stripHtmlKeepIcons(card.real_text || "");
+  const m = en.match(
+    /Play only if your (?:identity|hero) has the ([^.]+?) trait/i
+  );
+  if (!m) return null;
+  const traits = [...m[1].matchAll(/\[\[([^\]]+)\]\]/g)].map((x) => x[1].trim());
+  return traits.length > 0 ? traits : null;
 }
 
 export interface PlayerAoeAbility {

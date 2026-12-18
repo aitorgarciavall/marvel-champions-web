@@ -101,6 +101,8 @@ export function IdentityAbilityModal({
   const minSelect = modal.minSelect ?? 1;
   const maxSelect = modal.maxSelect ?? 1;
   const isSideSchemeReward = modal.id.startsWith("pss_");
+  const isObligationModal = modal.id.startsWith("obm_");
+  const modalHeaderCard = catalog.byCode.get(modal.cardCode);
   const showDeckDiscardFilter =
     modal.sourceZone === "deck_and_discard" && deckItemsCount > 0 && discardItemsCount > 0;
 
@@ -164,10 +166,24 @@ export function IdentityAbilityModal({
         <div className="mb-4 flex items-start justify-between gap-3 border-b-2 border-yellow-400/50 pb-3">
           <div className="space-y-1">
             <div className="text-[11px] font-bold tracking-wider text-yellow-400 uppercase">
-              {isSideSchemeReward ? "🏆 Recompensa de Pla Secundari" : "Habilitat d'Identitat"} · {modal.cardName}
+              {isObligationModal
+                ? "📋 Obligació d'Encontre"
+                : isSideSchemeReward
+                ? "🏆 Recompensa de Pla Secundari"
+                : "Habilitat d'Identitat"}{" "}
+              · {modal.cardName}
             </div>
             <h2 className="font-comic text-2xl tracking-wide text-white">{modal.title}</h2>
             <p className="text-xs text-slate-300">{modal.subtitle}</p>
+            {modalHeaderCard && (isObligationModal || modal.mode === "choose_option") && (
+              <button
+                type="button"
+                onClick={() => onInspect(modalHeaderCard)}
+                className="comic-btn mt-1 bg-slate-800 px-2.5 py-1 text-[11px] font-bold text-sky-300 hover:bg-slate-700"
+              >
+                👁️ Veure carta «{modalHeaderCard.name}» en gran
+              </button>
+            )}
             {modal.sourceSummary && (
               <div className="inline-block rounded-md border border-sky-400/50 bg-sky-950/70 px-2.5 py-1 text-[11px] font-black text-sky-200">
                 {modal.sourceSummary}

@@ -2612,6 +2612,130 @@ export function resolveIdentityModal(
         };
       }
     }
+
+    // BUG #1: Official Obligation choice resolution!
+    if (modal.effectKey?.startsWith("obligation:")) {
+      const obUid = modal.effectKey.slice("obligation:".length);
+      const obInst = player.obligations.find((c) => c.uid === obUid);
+      const obInfo = obInst ? catalog.byCode.get(obInst.code) : catalog.byCode.get(modal.cardCode);
+      const obName = obInfo?.name ?? modal.cardName;
+
+      if (payload.optionId === "exhaust_ae_remove") {
+        return {
+          ...clearModal,
+          players: state.players.map((p) =>
+            p.id === player.id
+              ? {
+                  ...p,
+                  isAlterEgo: true,
+                  identityExhausted: true,
+                  obligations: p.obligations.filter((c) => c.uid !== obUid),
+                }
+              : p
+          ),
+          log: pushLog(
+            state.log,
+            player.name,
+            `📋 Obligació "${obName}": gira a Alter-Ego, s'esgota i RETIRA l'obligació de la partida!`,
+            "phase"
+          ),
+        };
+      }
+
+      if (payload.optionId === "accept_penalty") {
+        const en = (obInfo?.real_text || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+        const isPersistent = !/discard this obligation/i.test(en);
+
+        if (isPersistent) {
+          return {
+            ...clearModal,
+            log: pushLog(
+              state.log,
+              player.name,
+              `⚠️ Obligació "${obName}" es queda activa a la zona d'obligacions de ${player.name}.`,
+              "phase"
+            ),
+          };
+        }
+
+        // Discard obligation to encounter discard and auto-apply standard 2nd bullet penalties!
+        const bullets = en.split("•");
+        const secondBullet = bullets[bullets.length - 1] || en;
+        const notes: string[] = [];
+        let nextVillain = state.villain;
+        let nextPlayers = state.players.map((p) => {
+          if (p.id !== player.id) return p;
+          let nextP: PlayerState = {
+            ...p,
+            obligations: p.obligations.filter((c) => c.uid !== obUid),
+          };
+          if (/you are stunned/i.test(secondBullet)) {
+            nextP = { ...nextP, status: { ...nextP.status, stunned: true } };
+            notes.push("queda Atordit");
+          }
+          if (/you are confused/i.test(secondBullet)) {
+            nextP = { ...nextP, status: { ...nextP.status, confused: true } };
+            notes.push("queda Confús");
+          }
+          const dmgM = secondBullet.match(/(?:take|deal)\s+(\d+)\s+damage/i);
+          if (dmgM) {
+            const d = parseInt(dmgM[1], 10);
+            nextP = { ...nextP, hp: Math.max(0, nextP.hp - d) };
+            notes.push(`-${d} PV`);
+          }
+          if (/discard half of the cards in your hand/i.test(secondBullet)) {
+            const cnt = Math.floor(nextP.hand.length / 2);
+            if (cnt > 0) {
+              const disc = nextP.hand.slice(-cnt);
+              nextP = {
+                ...nextP,
+                hand: nextP.hand.slice(0, nextP.hand.length - cnt),
+                discard: [...disc, ...nextP.discard],
+              };
+              notes.push(`descarta ${cnt} carta(es) de la mà`);
+            }
+          }
+          return nextP;
+        });
+
+        if (nextVillain) {
+          let nextAcc = nextVillain.accelerationTokens;
+          let nextThreat = nextVillain.mainSchemeThreat;
+          if (/1 acceleration token/i.test(secondBullet)) {
+            nextAcc += 1;
+            notes.push("+1 acceleració");
+          }
+          const thM = secondBullet.match(/place (\d+) threat on the main scheme/i);
+          if (thM && !/if you cannot/i.test(secondBullet)) {
+            const t = parseInt(thM[1], 10);
+            nextThreat += t;
+            notes.push(`+${t} amenaça al Pla Principal`);
+          }
+          nextVillain = {
+            ...nextVillain,
+            accelerationTokens: nextAcc,
+            mainSchemeThreat: nextThreat,
+            encounterDiscard: obInst
+              ? [{ ...obInst, faceDown: false }, ...nextVillain.encounterDiscard]
+              : nextVillain.encounterDiscard,
+          };
+        }
+
+        return {
+          ...clearModal,
+          players: nextPlayers,
+          villain: nextVillain,
+          log: pushLog(
+            state.log,
+            player.name,
+            `⚠️ Obligació "${obName}" resolta (2a opció → descartada)${
+              notes.length > 0 ? `: ${notes.join(", ")}.` : " (aplica l'efecte específic si escau)."
+            }`,
+            "phase"
+          ),
+        };
+      }
+    }
   }
 
   return clearModal;
