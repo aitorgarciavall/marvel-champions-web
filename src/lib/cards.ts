@@ -55,6 +55,7 @@ export interface HeroOption {
 export interface VillainOption {
   setCode: string;
   name: string;
+  packCode: string;
   packName: string;
   stages: CardData[];
   mainSchemes: CardData[];
@@ -67,9 +68,51 @@ export interface VillainOption {
 export interface ModularOption {
   setCode: string;
   name: string;
+  packCode: string;
   packName: string;
   cardCount: number;
   previewImage?: string | null;
+}
+
+export interface ScenarioBoxMeta {
+  packCode: string;
+  boxImage: string;
+  kind: "base" | "campaign" | "scenario";
+  order: number;
+  accent: string;
+}
+
+export const SCENARIO_BOX_META: Record<string, ScenarioBoxMeta> = {
+  core: { packCode: "core", boxImage: "/boxes/core.jpg", kind: "base", order: 1, accent: "#e62429" },
+  gob: { packCode: "gob", boxImage: "/boxes/gob.jpg", kind: "scenario", order: 2, accent: "#16c963" },
+  twc: { packCode: "twc", boxImage: "/boxes/twc.jpg", kind: "scenario", order: 3, accent: "#f97316" },
+  trors: { packCode: "trors", boxImage: "/boxes/trors.jpg", kind: "campaign", order: 4, accent: "#dc2626" },
+  toafk: { packCode: "toafk", boxImage: "/boxes/toafk.png", kind: "scenario", order: 5, accent: "#0ea5e9" },
+  gmw: { packCode: "gmw", boxImage: "/boxes/gmw.jpg", kind: "campaign", order: 6, accent: "#a855f7" },
+  mts: { packCode: "mts", boxImage: "/boxes/mts.png", kind: "campaign", order: 7, accent: "#eab308" },
+  hood: { packCode: "hood", boxImage: "/boxes/hood.png", kind: "scenario", order: 8, accent: "#b91c1c" },
+  sm: { packCode: "sm", boxImage: "/boxes/sm.png", kind: "campaign", order: 9, accent: "#ec4899" },
+  mut_gen: { packCode: "mut_gen", boxImage: "/boxes/mut_gen.png", kind: "campaign", order: 10, accent: "#facc15" },
+  mojo: { packCode: "mojo", boxImage: "/boxes/mojo.png", kind: "scenario", order: 11, accent: "#22c55e" },
+  next_evol: { packCode: "next_evol", boxImage: "/boxes/next_evol.png", kind: "campaign", order: 12, accent: "#38bdf8" },
+  aoa: { packCode: "aoa", boxImage: "/boxes/aoa.png", kind: "campaign", order: 13, accent: "#ef4444" },
+  aos: { packCode: "aos", boxImage: "/boxes/aos.png", kind: "campaign", order: 14, accent: "#3b82f6" },
+  tt: { packCode: "tt", boxImage: "/boxes/tt.png", kind: "scenario", order: 15, accent: "#10b981" },
+  cw: { packCode: "cw", boxImage: "/boxes/cw.png", kind: "campaign", order: 16, accent: "#f43f5e" },
+  synthezoid: { packCode: "synthezoid", boxImage: "/boxes/synthezoid.png", kind: "scenario", order: 17, accent: "#14b8a6" },
+  fne: { packCode: "fne", boxImage: "/boxes/fne.png", kind: "campaign", order: 18, accent: "#dc2626" },
+};
+
+export function getScenarioBoxMeta(packCode: string): ScenarioBoxMeta {
+  return (
+    SCENARIO_BOX_META[packCode] ?? {
+      packCode,
+      boxImage: "/boxes/core.jpg",
+      kind: "scenario",
+      order: 99,
+      accent: "#f59e0b",
+    }
+  );
 }
 
 export interface CardCatalogIndex {
@@ -162,6 +205,7 @@ export function buildCatalogIndex(cards: CardData[]): CardCatalogIndex {
       name: isLeader
         ? `${stages[0].card_set_name || stages[0].name} [Civil War]`
         : stages[0].card_set_name || stages[0].name,
+      packCode: stages[0].pack_code || "core",
       packName: stages[0].pack_name,
       stages,
       mainSchemes,
@@ -197,6 +241,7 @@ export function buildCatalogIndex(cards: CardData[]): CardCatalogIndex {
     modulars.push({
       setCode,
       name: setCards[0].card_set_name || setCode,
+      packCode: setCards[0].pack_code || "core",
       packName: setCards[0].pack_name,
       cardCount,
       previewImage: setCards[0].imagesrc,

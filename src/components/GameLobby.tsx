@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Copy,
   Check,
@@ -20,6 +20,7 @@ import {
   ChevronDown,
   ChevronUp,
   Sliders,
+  Package,
 } from "lucide-react";
 import type {
   CustomSavedDeck,
@@ -34,7 +35,10 @@ import {
   CORE_STARTER_PRESETS,
   EXPERT_SET_OPTIONS,
   STANDARD_SET_OPTIONS,
+  getCardImageUrl,
+  getScenarioBoxMeta,
   type CardCatalogIndex,
+  type VillainOption,
 } from "@/lib/cards";
 import { listCustomDecks } from "@/lib/saveGames";
 import { CardVisual } from "@/components/CardVisual";
@@ -74,6 +78,7 @@ export function GameLobby({
   const [importErrors, setImportErrors] = useState<Record<string, string>>({});
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [campaignOpen, setCampaignOpen] = useState(false);
+  const [boxFilter, setBoxFilter] = useState<"all" | "campaign" | "scenario">("all");
 
   useEffect(() => {
     setCustomDecks(listCustomDecks());
@@ -85,6 +90,66 @@ export function GameLobby({
   const selectedModular =
     catalog.modulars.find((m) => m.setCode === state.scenario.modularSetCode) ??
     catalog.modulars[0];
+
+  // Group all villains by their Expansion Box / Scenario Pack in chronological release order
+  const scenarioBoxes = useMemo(() => {
+    const byPack = new Map<
+      string,
+      {
+        packCode: string;
+        packName: string;
+        villains: VillainOption[];
+        meta: ReturnType<typeof getScenarioBoxMeta>;
+      }
+    >();
+    for (const v of catalog.villains) {
+      const code = v.packCode || "core";
+      const existing = byPack.get(code);
+      if (existing) {
+        existing.villains.push(v);
+      } else {
+        byPack.set(code, {
+          packCode: code,
+          packName: v.packName,
+          villains: [v],
+          meta: getScenarioBoxMeta(code),
+        });
+      }
+    }
+    return Array.from(byPack.values()).sort((a, b) => a.meta.order - b.meta.order);
+  }, [catalog.villains]);
+
+  const activePackCode = selectedVillain?.packCode || "core";
+  const activeBox =
+    scenarioBoxes.find((b) => b.packCode === activePackCode) ?? scenarioBoxes[0];
+
+  const visibleBoxes = useMemo(() => {
+    if (boxFilter === "all") return scenarioBoxes;
+    if (boxFilter === "campaign") {
+      return scenarioBoxes.filter((b) => b.meta.kind === "base" || b.meta.kind === "campaign");
+    }
+    return scenarioBoxes.filter((b) => b.meta.kind === "scenario");
+  }, [scenarioBoxes, boxFilter]);
+
+  const boxModulars = useMemo(
+    () => catalog.modulars.filter((m) => m.packCode === activePackCode),
+    [catalog.modulars, activePackCode]
+  );
+
+  const handleSelectBox = (packCode: string) => {
+    if (!isHost) return;
+    const box = scenarioBoxes.find((b) => b.packCode === packCode);
+    if (!box || box.villains.length === 0) return;
+    const firstVillain = box.villains[0];
+    const matchingMod = catalog.modulars.find((m) => m.packCode === packCode);
+    onDispatch({
+      type: "UPDATE_SCENARIO",
+      scenario: {
+        villainSetCode: firstVillain.setCode,
+        ...(matchingMod ? { modularSetCode: matchingMod.setCode } : {}),
+      },
+    });
+  };
 
   const shareUrl =
     typeof window !== "undefined"
@@ -152,7 +217,7 @@ export function GameLobby({
   };
 
   return (
-    <div className="max-w-6xl mx-auto px-4 py-6 space-y-6">
+    <div className="max-w-7xl mx-auto px-4 py-6 space-y-6">
       {/* Top Room Header */}
       <div className="comic-panel flex flex-wrap items-center justify-between gap-4 bg-[#10265c] rounded-2xl p-4">
         <div className="flex items-center gap-3">
@@ -229,84 +294,226 @@ export function GameLobby({
 
       {/* Main Grid: Scenario + Players */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left: Scenario Selector */}
-        <div className="comic-panel comic-villain-zone lg:col-span-5 rounded-2xl p-5 space-y-5">
-          <div className="flex items-center justify-between">
+        {/* Left: 3-Step Visual Scenario Selector (Caixa -> Vilà -> Modular) */}
+        <div className="comic-panel comic-villain-zone lg:col-span-6 rounded-2xl p-5 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-2xl text-[#ffde00] flex items-center gap-2">
               <Swords className="w-5 h-5 text-[#ffde00]" /> Escenari del Vilà
             </h2>
             {!isHost && (
-              <span className="text-[11px] text-slate-400">Només l&apos;amfitrió pot canviar-lo</span>
+              <span className="text-[11px] text-slate-300 font-bold">
+                Només l&apos;amfitrió pot canviar-lo
+              </span>
             )}
           </div>
 
-          {/* Quick Core Villains */}
-          <div className="grid grid-cols-3 gap-2">
-            {["rhino", "klaw", "ultron"].map((code) => {
-              const v = catalog.villains.find((x) => x.setCode === code);
-              if (!v) return null;
-              const active = state.scenario.villainSetCode === code;
-              return (
-                <button
-                  key={code}
-                  disabled={!isHost}
-                  onClick={() => onDispatch({ type: "UPDATE_SCENARIO", scenario: { villainSetCode: code } })}
-                  className={`p-2 rounded-xl border text-center transition cursor-pointer disabled:cursor-default ${
-                    active
-                      ? "bg-red-600/20 border-red-500 text-white shadow-md shadow-red-600/20"
-                      : "bg-slate-950/60 border-slate-800 text-slate-300 hover:border-slate-600"
-                  }`}
-                >
-                  <div className="text-xs font-black truncate">{v.name}</div>
-                  <div className="text-[10px] text-slate-400">{v.stages.length} fases</div>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* All Villains Dropdown */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
-              Tots els vilans de MarvelCDB ({catalog.villains.length})
-            </label>
-            <select
-              disabled={!isHost}
-              value={state.scenario.villainSetCode}
-              onChange={(e) =>
-                onDispatch({
-                  type: "UPDATE_SCENARIO",
-                  scenario: { villainSetCode: e.target.value },
-                })
-              }
-              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-red-500 disabled:opacity-60"
-            >
-              {catalog.villains.map((v) => (
-                <option key={v.setCode} value={v.setCode}>
-                  {v.name}
-                  {v.isLeader ? " [Líder Civil War]" : v.isMultiVillain ? " [Multi-Vilà]" : ""} —{" "}
-                  {v.packName} ({v.encounterCount} cartes)
-                </option>
-              ))}
-            </select>
-            {(selectedVillain?.isMultiVillain || selectedVillain?.isLeader) && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {selectedVillain.isMultiVillain && (
-                  <span className="px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/50 text-[10px] font-bold text-rose-200">
-                    ⚔️ Escenari Multi-Vilà simultani
-                  </span>
-                )}
-                {selectedVillain.isLeader && (
-                  <span className="px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/50 text-[10px] font-bold text-indigo-200">
-                    🛡️ Líder de Civil War (recomanat Estàndard PvP)
-                  </span>
-                )}
+          {/* ===== PAS 1: TRIA LA CAIXA / EXPANSIÓ ===== */}
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#ffde00] text-black border-2 border-black text-xs font-black shadow-[2px_2px_0_#000]">
+                  1
+                </span>
+                <span className="text-xs font-black uppercase tracking-wider text-white flex items-center gap-1.5">
+                  <Package className="w-3.5 h-3.5 text-[#ffde00]" /> Tria la Caixa o Pack ({scenarioBoxes.length})
+                </span>
               </div>
-            )}
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { id: "all", label: "Totes" },
+                    { id: "campaign", label: "Caixes" },
+                    { id: "scenario", label: "Packs" },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setBoxFilter(tab.id)}
+                    className={`px-2 py-0.5 rounded text-[10px] font-black uppercase cursor-pointer border-2 border-black transition ${
+                      boxFilter === tab.id
+                        ? "bg-[#ffde00] text-black shadow-[2px_2px_0_#000]"
+                        : "bg-slate-950/80 text-slate-300 hover:bg-slate-900"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-[300px] overflow-y-auto pr-1 pt-0.5 pb-1">
+              {visibleBoxes.map((box) => {
+                const isSelected = box.packCode === activePackCode;
+                const kindLabel =
+                  box.meta.kind === "base"
+                    ? "Bàsica"
+                    : box.meta.kind === "campaign"
+                    ? "Campanya"
+                    : "Pack";
+                return (
+                  <button
+                    key={box.packCode}
+                    type="button"
+                    disabled={!isHost}
+                    onClick={() => handleSelectBox(box.packCode)}
+                    className={`group relative flex flex-col items-center p-2 rounded-xl border-[2.5px] transition text-left cursor-pointer disabled:cursor-default ${
+                      isSelected
+                        ? "bg-[#ffde00]/20 border-[#ffde00] shadow-[4px_4px_0_#000] -translate-y-0.5"
+                        : "bg-[#09122b]/90 border-black hover:border-amber-300/80 hover:bg-[#101e45] shadow-[3px_3px_0_#000]"
+                    }`}
+                  >
+                    {/* Selected badge */}
+                    {isSelected && (
+                      <span className="absolute top-1.5 right-1.5 z-10 w-5 h-5 rounded-full bg-[#ffde00] border-2 border-black flex items-center justify-center text-black shadow">
+                        <Check className="w-3 h-3 stroke-[3]" />
+                      </span>
+                    )}
+                    {/* Box type tag */}
+                    <span
+                      className={`absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded text-[8.5px] font-black uppercase border border-black ${
+                        box.meta.kind === "base"
+                          ? "bg-[#e62429] text-white"
+                          : box.meta.kind === "campaign"
+                          ? "bg-[#1565ff] text-white"
+                          : "bg-purple-600 text-white"
+                      }`}
+                    >
+                      {kindLabel}
+                    </span>
+                    {/* Official 3D Box Art */}
+                    <div className="w-full h-24 flex items-center justify-center rounded-lg bg-slate-950/70 p-1 overflow-hidden mb-1.5">
+                      <img
+                        src={box.meta.boxImage}
+                        alt={box.packName}
+                        loading="lazy"
+                        className="max-h-full max-w-full object-contain drop-shadow-[0_4px_8px_rgba(0,0,0,0.85)] group-hover:scale-105 transition-transform duration-200"
+                      />
+                    </div>
+                    <div className="w-full">
+                      <div
+                        className={`text-[11px] font-black leading-tight line-clamp-2 ${
+                          isSelected ? "text-[#ffde00]" : "text-white"
+                        }`}
+                      >
+                        {box.packName}
+                      </div>
+                      <div className="text-[9.5px] font-bold text-slate-300 mt-0.5">
+                        {box.villains.length}{" "}
+                        {box.villains.length === 1 ? "vilà" : "vilans"}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
+
+          {/* ===== PAS 2: TRIA EL VILÀ D'AQUESTA CAIXA ===== */}
+          {activeBox && (
+            <div className="space-y-2.5 pt-1 border-t-2 border-black/50">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#e62429] text-white border-2 border-black text-xs font-black shadow-[2px_2px_0_#000] shrink-0">
+                    2
+                  </span>
+                  <span className="text-xs font-black uppercase tracking-wider text-white truncate">
+                    Tria el Vilà — <span className="text-[#ffde00]">{activeBox.packName}</span>
+                  </span>
+                </div>
+                <span className="text-[10px] font-black text-slate-300 shrink-0">
+                  {activeBox.villains.length} {activeBox.villains.length === 1 ? "escenari" : "escenaris"}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {activeBox.villains.map((v) => {
+                  const active = state.scenario.villainSetCode === v.setCode;
+                  const img = getCardImageUrl(v.stages[0]);
+                  return (
+                    <button
+                      key={v.setCode}
+                      type="button"
+                      disabled={!isHost}
+                      onClick={() =>
+                        onDispatch({
+                          type: "UPDATE_SCENARIO",
+                          scenario: { villainSetCode: v.setCode },
+                        })
+                      }
+                      className={`group flex flex-col rounded-xl border-[2.5px] overflow-hidden text-left transition cursor-pointer disabled:cursor-default ${
+                        active
+                          ? "bg-red-700/35 border-[#ffde00] shadow-[4px_4px_0_#000] -translate-y-0.5"
+                          : "bg-[#09122b]/90 border-black hover:border-red-400 shadow-[2px_2px_0_#000]"
+                      }`}
+                    >
+                      <div className="relative w-full h-20 bg-slate-950 overflow-hidden">
+                        {img ? (
+                          <img
+                            src={img}
+                            alt={v.name}
+                            referrerPolicy="no-referrer"
+                            loading="lazy"
+                            className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-200"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-xs font-black text-red-300 p-2 text-center">
+                            {v.name}
+                          </div>
+                        )}
+                        {active && (
+                          <span className="absolute top-1 right-1 w-5 h-5 rounded-full bg-[#ffde00] border-2 border-black flex items-center justify-center text-black">
+                            <Check className="w-3 h-3 stroke-[3]" />
+                          </span>
+                        )}
+                        {v.isMultiVillain && (
+                          <span className="absolute bottom-1 left-1 px-1 py-0.5 rounded bg-rose-600/95 border border-black text-[8px] font-black text-white uppercase">
+                            Multi-Vilà
+                          </span>
+                        )}
+                        {v.isLeader && (
+                          <span className="absolute bottom-1 left-1 px-1 py-0.5 rounded bg-indigo-600/95 border border-black text-[8px] font-black text-white uppercase">
+                            Civil War
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2">
+                        <div
+                          className={`text-xs font-black leading-tight truncate ${
+                            active ? "text-[#ffde00]" : "text-white"
+                          }`}
+                        >
+                          {v.name}
+                        </div>
+                        <div className="text-[10px] font-bold text-slate-300 mt-0.5">
+                          {v.stages.length} fases · {v.encounterCount} cartes
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {(selectedVillain?.isMultiVillain || selectedVillain?.isLeader) && (
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {selectedVillain.isMultiVillain && (
+                    <span className="px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/50 text-[10px] font-bold text-rose-200">
+                      ⚔️ Escenari Multi-Vilà simultani
+                    </span>
+                  )}
+                  {selectedVillain.isLeader && (
+                    <span className="px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/50 text-[10px] font-bold text-indigo-200">
+                      🛡️ Líder de Civil War (recomanat Estàndard PvP)
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Difficulty */}
           <div className="space-y-1.5">
-            <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
+            <label className="text-xs font-bold uppercase tracking-wider text-slate-300">
               Dificultat
             </label>
             <div className="grid grid-cols-2 gap-2">
@@ -411,43 +618,100 @@ export function GameLobby({
             )}
           </div>
 
-          {/* Modular Set */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
-              Conjunt Modular d&apos;Encontres ({catalog.modulars.length})
-            </label>
-            <select
-              disabled={!isHost}
-              value={state.scenario.modularSetCode}
-              onChange={(e) =>
-                onDispatch({
-                  type: "UPDATE_SCENARIO",
-                  scenario: { modularSetCode: e.target.value },
-                })
-              }
-              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
-            >
-              {catalog.modulars.map((m) => (
-                <option key={m.setCode} value={m.setCode}>
-                  {m.name} — {m.packName} ({m.cardCount} cartes)
-                </option>
-              ))}
-            </select>
+          {/* ===== PAS 3: TRIA EL CONJUNT MODULAR ===== */}
+          <div className="space-y-2.5 pt-1 border-t-2 border-black/50">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-amber-400 text-black border-2 border-black text-xs font-black shadow-[2px_2px_0_#000] shrink-0">
+                3
+              </span>
+              <span className="text-xs font-black uppercase tracking-wider text-white">
+                Tria el Conjunt Modular d&apos;Encontres
+              </span>
+            </div>
+
+            {/* Quick Thematic Modulars from the selected Box */}
+            {boxModulars.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[10px] font-black uppercase tracking-wider text-amber-200">
+                  Recomanats de «{activeBox?.packName}»:
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {boxModulars.map((m) => {
+                    const isModActive = state.scenario.modularSetCode === m.setCode;
+                    return (
+                      <button
+                        key={m.setCode}
+                        type="button"
+                        disabled={!isHost}
+                        onClick={() =>
+                          onDispatch({
+                            type: "UPDATE_SCENARIO",
+                            scenario: { modularSetCode: m.setCode },
+                          })
+                        }
+                        className={`px-2.5 py-1 rounded-lg border-2 text-[11px] font-black transition cursor-pointer disabled:cursor-default ${
+                          isModActive
+                            ? "bg-[#ffde00] border-black text-black shadow-[2px_2px_0_#000]"
+                            : "bg-[#09122b] border-black text-amber-100 hover:border-amber-400"
+                        }`}
+                      >
+                        {isModActive ? "✓ " : ""}
+                        {m.name} ({m.cardCount})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Full Catalog Modular Selector (any expansion!) */}
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                O tria qualsevol modular del catàleg ({catalog.modulars.length}):
+              </label>
+              <select
+                disabled={!isHost}
+                value={state.scenario.modularSetCode}
+                onChange={(e) =>
+                  onDispatch({
+                    type: "UPDATE_SCENARIO",
+                    scenario: { modularSetCode: e.target.value },
+                  })
+                }
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border-2 border-black text-sm text-white focus:outline-none focus:border-[#ffde00] disabled:opacity-60"
+              >
+                {catalog.modulars.map((m) => (
+                  <option key={m.setCode} value={m.setCode}>
+                    {m.name} — {m.packName} ({m.cardCount} cartes)
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          {/* Villain & Main Scheme Preview */}
-          {selectedVillain && (
-            <div className="flex items-center justify-center gap-3 pt-2 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+          {/* Box + Villain + Main Scheme Preview */}
+          {selectedVillain && activeBox && (
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2 bg-slate-950/75 border-2 border-black rounded-xl p-3 shadow-[3px_3px_0_#000]">
+              <div className="flex flex-col items-center gap-1 max-w-[96px]">
+                <img
+                  src={activeBox.meta.boxImage}
+                  alt={activeBox.packName}
+                  className="h-24 w-24 object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.9)]"
+                />
+                <span className="text-[9px] font-black text-[#ffde00] text-center leading-tight line-clamp-2">
+                  {activeBox.packName}
+                </span>
+              </div>
               <CardVisual card={selectedVillain.stages[0]} size="sm" />
               <CardVisual card={selectedVillain.mainSchemes[0]} size="sm" landscape />
             </div>
           )}
 
           {selectedModular && (
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-300">
               El maço d&apos;encontres inclourà automàticament:{" "}
-              <strong className="text-slate-200">{selectedVillain?.name}</strong> +{" "}
-              <strong className="text-slate-200">
+              <strong className="text-white">{selectedVillain?.name}</strong> +{" "}
+              <strong className="text-white">
                 {STANDARD_SET_OPTIONS.find(
                   (o) => o.code === (state.scenario.standardSetCode ?? "standard")
                 )?.label.split(" (")[0] ?? "Estàndard I"}
@@ -463,13 +727,13 @@ export function GameLobby({
                     )?.label.split(" (")[0] ?? "Expert I"
                   }`
                 : ""}{" "}
-              + <strong className="text-amber-300">{selectedModular.name}</strong> + obligacions dels herois.
+              + <strong className="text-[#ffde00]">{selectedModular.name}</strong> + obligacions dels herois.
             </p>
           )}
         </div>
 
         {/* Right: Players & Decks */}
-        <div className="comic-panel comic-hero-zone lg:col-span-7 rounded-2xl p-5 space-y-4">
+        <div className="comic-panel comic-hero-zone lg:col-span-6 rounded-2xl p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-2xl text-[#00d4ff] flex items-center gap-2">
               <Users className="w-5 h-5 text-[#ffde00]" /> Herois a la Sala ({state.lobbyPlayers.length}/4)
