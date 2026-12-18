@@ -65,6 +65,7 @@ import {
 import {
   canPlayUnderAnyPlayersControl,
   cleanCardText,
+  getAllyActiveActions,
   getCardCostReductionAbility,
   getCardDrawAbility,
   getCardHealAbility,
@@ -83,6 +84,7 @@ import {
   getRetaliateValue,
   getSchemePreventionInfo,
   getStatusCount,
+  getSupportActiveActions,
   getUpgradeActiveActions,
   getUpgradeAttachmentTargetKind,
   getVictoryPoints,
@@ -3292,6 +3294,8 @@ export function GameTable({
                             const cAoe = getPlayerAoeDamageInfo(info);
                             const cReady = getCardReadyHeroAbility(info);
                             const cUpgradeActions = getUpgradeActiveActions(info);
+                            const cAllyActions = getAllyActiveActions(info);
+                            const cSupportActions = getSupportActiveActions(info);
                             const allyAttBonus = isAlly ? getAttachedAllyBonuses(state, pc.uid, catalog) : null;
                             const attachTargetKind = getUpgradeAttachmentTargetKind(info);
                             const modBadges: string[] = [];
@@ -3545,6 +3549,82 @@ export function GameTable({
                                           className={`px-1.5 py-0.5 rounded disabled:opacity-35 disabled:cursor-not-allowed border text-[8.5px] font-black cursor-pointer ${cls}`}
                                         >
                                           {ua.label}
+                                        </button>
+                                      );
+                                    })}
+                                    {cAllyActions.map((aa) => {
+                                      const wrongForm =
+                                        (aa.formOnly === "hero" && player.isAlterEgo) ||
+                                        (aa.formOnly === "alter_ego" && !player.isAlterEgo);
+                                      const disabled = Boolean(
+                                        (aa.requiresExhaust && pc.exhausted) ||
+                                          (aa.consumesCounter && pc.counters <= 0) ||
+                                          wrongForm
+                                      );
+                                      const cls =
+                                        aa.tone === "rose"
+                                          ? "bg-rose-500/30 hover:bg-rose-500/50 border-rose-400/70 text-rose-100"
+                                          : aa.tone === "amber"
+                                          ? "bg-amber-500/30 hover:bg-amber-500/50 border-amber-400/70 text-amber-100"
+                                          : aa.tone === "purple"
+                                          ? "bg-purple-500/30 hover:bg-purple-500/50 border-purple-400/70 text-purple-100"
+                                          : aa.tone === "emerald"
+                                          ? "bg-emerald-500/30 hover:bg-emerald-500/50 border-emerald-400/70 text-emerald-100"
+                                          : "bg-sky-500/30 hover:bg-sky-500/50 border-sky-400/70 text-sky-100";
+                                      return (
+                                        <button
+                                          key={aa.id}
+                                          disabled={disabled}
+                                          onClick={() =>
+                                            onDispatch({
+                                              type: "USE_ALLY_ACTIVE_ACTION",
+                                              playerId: player.id,
+                                              cardUid: pc.uid,
+                                              actionId: aa.id,
+                                            })
+                                          }
+                                          title={aa.tooltip}
+                                          className={`px-1.5 py-0.5 rounded disabled:opacity-35 disabled:cursor-not-allowed border text-[8.5px] font-black cursor-pointer ${cls}`}
+                                        >
+                                          {aa.label}
+                                        </button>
+                                      );
+                                    })}
+                                    {cSupportActions.map((sa) => {
+                                      const wrongForm =
+                                        (sa.formOnly === "hero" && player.isAlterEgo) ||
+                                        (sa.formOnly === "alter_ego" && !player.isAlterEgo);
+                                      const disabled = Boolean(
+                                        (sa.requiresExhaust && pc.exhausted) ||
+                                          (sa.consumesCounter && pc.counters < sa.consumesCounter) ||
+                                          wrongForm
+                                      );
+                                      const cls =
+                                        sa.tone === "rose"
+                                          ? "bg-rose-500/30 hover:bg-rose-500/50 border-rose-400/70 text-rose-100"
+                                          : sa.tone === "amber"
+                                          ? "bg-amber-500/30 hover:bg-amber-500/50 border-amber-400/70 text-amber-100"
+                                          : sa.tone === "purple"
+                                          ? "bg-purple-500/30 hover:bg-purple-500/50 border-purple-400/70 text-purple-100"
+                                          : sa.tone === "emerald"
+                                          ? "bg-emerald-500/30 hover:bg-emerald-500/50 border-emerald-400/70 text-emerald-100"
+                                          : "bg-sky-500/30 hover:bg-sky-500/50 border-sky-400/70 text-sky-100";
+                                      return (
+                                        <button
+                                          key={sa.id}
+                                          disabled={disabled}
+                                          onClick={() =>
+                                            onDispatch({
+                                              type: "USE_SUPPORT_ACTION",
+                                              playerId: player.id,
+                                              cardUid: pc.uid,
+                                              actionId: sa.id,
+                                            })
+                                          }
+                                          title={sa.tooltip}
+                                          className={`px-1.5 py-0.5 rounded disabled:opacity-35 disabled:cursor-not-allowed border text-[8.5px] font-black cursor-pointer ${cls}`}
+                                        >
+                                          {sa.label}
                                         </button>
                                       );
                                     })}

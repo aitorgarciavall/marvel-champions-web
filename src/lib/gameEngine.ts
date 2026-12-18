@@ -112,6 +112,17 @@ import {
   triggerRemoveVillainAttachment,
 } from "@/lib/villainAbilities";
 import {
+  applyAllyAfterActionTriggers,
+  applyAllyLeavesPlayTriggers,
+  applyExtendedAllyEntersPlay,
+  applySpecialPlayerEvent,
+  applySupportStartPlayerPhaseTriggers,
+  isPlayerCardModalKey,
+  resolvePlayerCardModal,
+  triggerAllyActiveAction,
+  triggerSupportActiveAction,
+} from "@/lib/playerCardsAbilities";
+import {
   applyCheatDeathUpgrades,
   applyUpgradeStartPlayerPhaseTriggers,
   applyUpgradeTriggersOnCardPlayed,
@@ -788,6 +799,8 @@ export type GameAction =
     }
   | { type: "REMOVE_VILLAIN_ATTACHMENT"; playerId: string; cardUid: string }
   | { type: "RESOLVE_REVEALED_ENCOUNTER_EFFECT" }
+  | { type: "USE_ALLY_ACTIVE_ACTION"; playerId: string; cardUid: string; actionId: string }
+  | { type: "USE_SUPPORT_ACTION"; playerId: string; cardUid: string; actionId: string }
   | {
       type: "USE_COMBAT_INTERRUPT";
       actorPlayerId: string;
@@ -908,7 +921,7 @@ function pushLog(
 }
 
 function getHeroHandSize(player: PlayerState, catalog: CardCatalogIndex): number {
-  return getEffectiveHeroStats(player, catalog).handSize;
+  return getEffectiveHeroStats(player, catalog).handSize + (player.tempHandSizeBonus ?? 0);
 }
 
 function calcThreat(
@@ -3424,23 +3437,17 @@ export function applyGameAction(
         players.splice(0, players.length, ...attachedPlayers);
       }
 
-      // E9: Ally enters play quick prompt (Nick Fury, Maria Hill, Spider-Woman 01011, etc.)
-      // Note: Targeted allies (Mockingbird, Dazzler, Agent 13, Valkyrie, Marrow...) are auto-resolved right below via pendingEventTarget!
+      // E9: Ally enters play quick prompt (Spider-Woman 01011, etc.; Onada C auto-handles Nick Fury, Maria Hill, Shuri, Kaluu, Heimdall, Lady Sif, Locust, Angela, Coulson, Falcon, White Tiger, Ironheart!)
+      const onadaCAllyCodes = new Set([
+        "01084", "08019", "01067", "50036", "01041", "21014", "06020", "06002", "28010", "18011", "25015", "08011", "50047", "03011",
+      ]);
       let nextPrompt: GamePromptAlert | null = state.pendingPrompt ?? null;
       const allyAutoTargetCheck =
         targetInfo.type_code === "ally" ? getAllyEntersPlayAutoEffect(targetInfo) : null;
-      if (targetInfo.type_code === "ally" && !allyAutoTargetCheck) {
+      if (targetInfo.type_code === "ally" && !allyAutoTargetCheck && !onadaCAllyCodes.has(targetInfo.code)) {
         const arn = (targetInfo.real_name || "").toLowerCase();
         const opts: GamePromptOption[] = [];
-        if (arn === "maria hill") {
-          opts.push({
-            id: uid("opt"),
-            label: "🃏 María Hill: Cada jugador roba 1 carta",
-            cardCode: targetInfo.code,
-            playerId: player.id,
-            effect: "draw_all_1",
-          });
-        } else if (arn === "spider-woman") {
+        if (arn === "spider-woman") {
           opts.push({
             id: uid("opt"),
             label: "😵 Spiderwoman: Confondre el Vilà",
@@ -3448,31 +3455,7 @@ export function applyGameAction(
             playerId: player.id,
             effect: "confuse_villain",
           });
-        } else if (arn === "nick fury") {
-          opts.push(
-            {
-              id: uid("opt"),
-              label: "🃏 Nick Furia: Robar 3 cartes",
-              cardCode: targetInfo.code,
-              playerId: player.id,
-              effect: "draw_3",
-            },
-            {
-              id: uid("opt"),
-              label: "🔥 Nick Furia: Fer 4 dany a un enemic",
-              cardCode: targetInfo.code,
-              playerId: player.id,
-              effect: "damage_villain_4",
-            },
-            {
-              id: uid("opt"),
-              label: "📋 Nick Furia: Treure 2 d'amenaça d'un pla",
-              cardCode: targetInfo.code,
-              playerId: player.id,
-              effect: "remove_threat_2",
-            }
-          );
-        } else if (/after .* enters play/i.test(targetInfo.real_text || "")) {
+        } else if (/after .* enters play/i.test(targetInfo.real_text || "") && !/after [^,]+ enters play,\s*draw \d+/i.test(targetInfo.real_text || "")) {
           opts.push({
             id: uid("opt"),
             label: `✓ Entesos (${targetInfo.name})`,
@@ -3728,6 +3711,15 @@ export function applyGameAction(
             }
           }
         }
+        // Onada C1: Extended Ally Enters-Play triggers (Nick Fury, Shuri, Kaluu, Heimdall, Lady Sif, Locust, Angela, Coulson, Falcon, Maria Hill, White Tiger, Ironheart...)
+        const ownerP = afterPlayState.players.find((p) => p.id === controlRecipient.id);
+        const enteredAlly = ownerP?.playArea.find((c) => c.uid === targetCard.uid);
+        if (ownerP && enteredAlly) {
+          afterPlayState = evaluateGameOutcome(
+            applyExtendedAllyEntersPlay(afterPlayState, ownerP.id, enteredAlly, targetInfo, catalog),
+            catalog
+          );
+        }
       }
 
       // Automatic resolution for cost-reduction events ("Welcome Aboard", Sure Gamble...)
@@ -3922,8 +3914,40 @@ export function applyGameAction(
         }
       }
 
+      // Onada C3: Special / Dynamic / Search / Recycle / Buff Events (Part 2A: Gamma Slam, Go All Out, Thunderclap, Lightning Strike, Toe to Toe, Magic Attack, Zone of Silence, Make the Call, Quantum Magic, Plan of Attack, Assess the Situation, Inspiring Presence, Blaze of Glory, Think Fast!, Wakanda Forever!)
+      let specialEventHandled = false;
+      if (isEvent) {
+        const updatedPForSpecial = afterPlayState.players.find((p) => p.id === player.id);
+        if (updatedPForSpecial) {
+          const spRes = applySpecialPlayerEvent(
+            afterPlayState,
+            player.id,
+            targetInfo,
+            paidRes,
+            getEffectiveHeroStats(updatedPForSpecial, catalog),
+            catalog
+          );
+          if (spRes.handled) {
+            specialEventHandled = true;
+            afterPlayState = evaluateGameOutcome(spRes.state, catalog);
+            if (spRes.triggerVillainAttackForPlayerId && afterPlayState.villain) {
+              afterPlayState = applyGameAction(
+                afterPlayState,
+                {
+                  type: "VILLAIN_ACTIVATE",
+                  targetPlayerId: spRes.triggerVillainAttackForPlayerId,
+                  forceKind: "attack",
+                },
+                catalog,
+                allCards
+              );
+            }
+          }
+        }
+      }
+
       // Automatic resolution for targeted Attack / Thwart Events (e.g. Swinging Web Kick 8 dmg, Uppercut, For Justice!...)
-      if (isEvent && afterPlayState.villain) {
+      if (isEvent && !specialEventHandled && afterPlayState.villain) {
         const evEff = getEventAutoEffect(targetInfo, paidRes);
         const updatedPlayer = afterPlayState.players.find((p) => p.id === player.id);
         if (evEff && updatedPlayer) {
@@ -4676,11 +4700,19 @@ export function applyGameAction(
 
         const effAlly = getEffectiveHeroStats(player, catalog);
         const attAlly = getAttachedAllyBonuses(state, ally.uid, catalog);
-        const atk = Math.max(0, (info.attack ?? 1) + effAlly.allyAttackBonus + attAlly.attack);
+        const atk = Math.max(
+          0,
+          (info.attack ?? 1) + effAlly.allyAttackBonus + attAlly.attack + (ally.tempAtkBonus ?? 0)
+        );
         const conseq = (info.attack_cost ?? 1) + attAlly.consequentialExtra;
         const nextDamage = ally.damage + conseq;
         const maxHp = (info.health ?? 2) + effAlly.allyMaxHpBonus + attAlly.maxHp;
         const defeated = nextDamage >= maxHp;
+
+        const targetMinionCountBefore =
+          attackTarget.kind === "minion"
+            ? state.players.reduce((s, p) => s + p.engagedMinions.length, 0)
+            : 0;
 
         let nextState: GameState = {
           ...state,
@@ -4704,13 +4736,29 @@ export function applyGameAction(
         };
 
         nextState = dealDamageToTarget(nextState, attackTarget, atk, info.name, catalog, {
-          piercing: hasPiercingKeyword(info) || attAlly.piercing,
+          piercing: hasPiercingKeyword(info) || attAlly.piercing || ally.code === "04012",
           overkill: hasOverkillKeyword(info) || attAlly.overkill,
           ranged: hasRangedKeyword(info) || attAlly.ranged,
           attacker: defeated
             ? undefined
             : { kind: "ally", playerId: player.id, cardUid: ally.uid },
         });
+        const targetMinionDefeated =
+          attackTarget.kind === "minion" &&
+          nextState.players.reduce((s, p) => s + p.engagedMinions.length, 0) < targetMinionCountBefore;
+        // Onada C1: Ally after-attack triggers (Tigra, Brawn, Captain Marvel, Beta Ray Bill, Hulk, Gamora...)
+        nextState = evaluateGameOutcome(
+          applyAllyAfterActionTriggers(
+            nextState,
+            player.id,
+            ally.uid,
+            info,
+            "attack",
+            targetMinionDefeated,
+            catalog
+          ),
+          catalog
+        );
         if (defeated) {
           nextState = {
             ...nextState,
@@ -4726,6 +4774,10 @@ export function applyGameAction(
             "ally",
             ally.uid,
             ally,
+            catalog
+          );
+          nextState = evaluateGameOutcome(
+            applyAllyLeavesPlayTriggers(nextState, player.id, ally, info, catalog),
             catalog
           );
         }
@@ -4793,7 +4845,10 @@ export function applyGameAction(
 
         const effAlly = getEffectiveHeroStats(player, catalog);
         const attAlly = getAttachedAllyBonuses(state, ally.uid, catalog);
-        const thw = Math.max(0, (info.thwart ?? 1) + effAlly.allyThwartBonus + attAlly.thwart);
+        const thw = Math.max(
+          0,
+          (info.thwart ?? 1) + effAlly.allyThwartBonus + attAlly.thwart + (ally.tempThwBonus ?? 0)
+        );
         const conseq = info.thwart_cost ?? 1;
         const nextDamage = ally.damage + conseq;
         const maxHp = (info.health ?? 2) + effAlly.allyMaxHpBonus + attAlly.maxHp;
@@ -4821,6 +4876,11 @@ export function applyGameAction(
         };
 
         nextState = removeThreatFromTarget(nextState, thwartTarget, thw, info.name, catalog);
+        // Onada C1: Ally after-thwart triggers (Daredevil, Captain Marvel, Speed, Jack Flag, Wiccan, Gamora, Feral...)
+        nextState = evaluateGameOutcome(
+          applyAllyAfterActionTriggers(nextState, player.id, ally.uid, info, "thwart", false, catalog),
+          catalog
+        );
         if (defeated) {
           nextState = {
             ...nextState,
@@ -4836,6 +4896,10 @@ export function applyGameAction(
             "ally",
             ally.uid,
             ally,
+            catalog
+          );
+          nextState = evaluateGameOutcome(
+            applyAllyLeavesPlayTriggers(nextState, player.id, ally, info, catalog),
             catalog
           );
         }
@@ -6208,7 +6272,20 @@ export function applyGameAction(
           pendingEventTarget: null,
           updatedAt: now,
         };
-        nextState = dealDamageToTarget(nextState, target, ev.amount, actorLabel, catalog, {
+        // Electric Arrow (04007): 5 damage instead of 3 if target enemy is ALREADY stunned!
+        let resolvedDmgAmount = ev.amount;
+        if (ev.cardCode === "04007") {
+          const alreadyStunned =
+            target.kind === "villain"
+              ? Boolean(state.villain.status.stunned)
+              : Boolean(
+                  state.players
+                    .find((p) => p.id === target.ownerPlayerId)
+                    ?.engagedMinions.find((m) => m.uid === target.cardUid)?.status.stunned
+                );
+          if (alreadyStunned) resolvedDmgAmount = 5;
+        }
+        nextState = dealDamageToTarget(nextState, target, resolvedDmgAmount, actorLabel, catalog, {
           piercing: ev.piercing,
           overkill: ev.overkill,
           ranged: ev.ranged,
@@ -7694,6 +7771,15 @@ export function applyGameAction(
         // GROUP 4: Hulk Enraged (discard hand before refill) & Iron Fist chi heal
         const preRes = applyPreEndPlayerPhaseIdentityTriggers(p, nextLog);
         nextLog = preRes.log;
+        const discardedEndOfPhase = preRes.player.playArea.filter((c) => c.discardAtEndOfPhase);
+        const keptPlayArea = preRes.player.playArea
+          .filter((c) => !c.discardAtEndOfPhase)
+          .map((c) => ({
+            ...c,
+            exhausted: false,
+            tempAtkBonus: 0,
+            tempThwBonus: 0,
+          }));
         const readied: PlayerState = {
           ...preRes.player,
           identityExhausted: false,
@@ -7703,22 +7789,27 @@ export function applyGameAction(
           nextBasicAttackBonus: null,
           resourcePool: emptyResourcePool(),
           nextCardCostDiscount: 0,
-          playArea: preRes.player.playArea.map((c) => ({ ...c, exhausted: false })),
+          playArea: keptPlayArea,
+          discard: [
+            ...discardedEndOfPhase.map((c) => ({ ...c, exhausted: false, damage: 0, discardAtEndOfPhase: false })),
+            ...preRes.player.discard,
+          ],
         };
         const targetSize = getHeroHandSize(readied, catalog);
-        if (readied.hand.length > targetSize) {
-          trimNeeded.push(readied.id);
-          updatedPlayers[idx] = readied;
+        const readiedPostHand = { ...readied, tempHandSizeBonus: 0 };
+        if (readiedPostHand.hand.length > targetSize) {
+          trimNeeded.push(readiedPostHand.id);
+          updatedPlayers[idx] = readiedPostHand;
           continue;
         }
-        const needed = Math.max(0, targetSize - readied.hand.length);
+        const needed = Math.max(0, targetSize - readiedPostHand.hand.length);
         if (needed > 0) {
-          const res = drawFromPlayerDeck(readied, needed, nextLog, nextVillain);
+          const res = drawFromPlayerDeck(readiedPostHand, needed, nextLog, nextVillain);
           nextVillain = res.villain;
           nextLog = res.log;
           updatedPlayers[idx] = res.player;
         } else {
-          updatedPlayers[idx] = readied;
+          updatedPlayers[idx] = readiedPostHand;
         }
       }
       const players = updatedPlayers;
@@ -7798,9 +7889,10 @@ export function applyGameAction(
         ),
         updatedAt: now,
       };
-      // GROUP 4 + M9: Start-of-player-phase triggers (Wolverine, Tigra, Rogue, Nebula, Puncture Wound!)
+      // GROUP 4 + M9 + Onada C2: Start-of-player-phase triggers (Wolverine, Tigra, Rogue, Nebula, Puncture Wound, Quinjet!)
       const afterIdStart = applyStartPlayerPhaseIdentityTriggers(baseNextRound, catalog);
-      return applyUpgradeStartPlayerPhaseTriggers(afterIdStart, catalog);
+      const afterUpgStart = applyUpgradeStartPlayerPhaseTriggers(afterIdStart, catalog);
+      return applySupportStartPlayerPhaseTriggers(afterUpgStart);
     }
 
     case "PASS_FIRST_PLAYER": {
@@ -8986,10 +9078,42 @@ export function applyGameAction(
       );
     }
 
+    case "USE_ALLY_ACTIVE_ACTION": {
+      const nextSt = triggerAllyActiveAction(
+        state,
+        action.playerId,
+        action.cardUid,
+        action.actionId,
+        catalog
+      );
+      return { ...evaluateGameOutcome(nextSt, catalog), updatedAt: now };
+    }
+
+    case "USE_SUPPORT_ACTION": {
+      const nextSt = triggerSupportActiveAction(
+        state,
+        action.playerId,
+        action.cardUid,
+        action.actionId,
+        catalog
+      );
+      return { ...evaluateGameOutcome(nextSt, catalog), updatedAt: now };
+    }
+
     case "RESOLVE_IDENTITY_MODAL": {
       if (isVillainModalKey(state.pendingIdentityModal?.effectKey)) {
         return evaluateGameOutcome(
           resolveVillainModal(
+            state,
+            { selectedUids: action.selectedUids, optionId: action.optionId },
+            catalog
+          ),
+          catalog
+        );
+      }
+      if (isPlayerCardModalKey(state.pendingIdentityModal?.effectKey)) {
+        return evaluateGameOutcome(
+          resolvePlayerCardModal(
             state,
             { selectedUids: action.selectedUids, optionId: action.optionId },
             catalog

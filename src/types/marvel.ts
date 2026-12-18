@@ -75,6 +75,9 @@ export interface CardInstance {
   ownerId?: string;
   attachedToKind?: "villain" | "minion" | "sideScheme" | "mainScheme" | "ally";
   attachedToUid?: string;
+  tempAtkBonus?: number;
+  tempThwBonus?: number;
+  discardAtEndOfPhase?: boolean;
 }
 
 export type PlayerAspect = "justice" | "aggression" | "leadership" | "protection" | "pool";
@@ -153,6 +156,7 @@ export interface PlayerState {
   tuckedCards?: CardInstance[]; // Silk, Echo tucked cards under identity
   setAsideCards?: CardInstance[]; // Valkyrie Death-Glow, Rogue Touched, Iceman Frostbite x6
   nextCardCostDiscount?: number; // pending cost discount from Helicarrier, Deft Focus, Steve Rogers, etc.
+  tempHandSizeBonus?: number; // Assess the Situation (+1 hand size until end of phase)
   nemesisTriggered?: boolean;
   identityExhausted: boolean;
   hp: number;

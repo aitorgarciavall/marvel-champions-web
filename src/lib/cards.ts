@@ -1249,8 +1249,92 @@ export function getEventAutoEffect(
     };
   }
 
+  // 1b. Onada C: Status / Control Attack Events (Pheromones, Concussive Blow, Tackle, Electric Arrow, Think Fast!, generic stun/confuse)
+  if (card.code === "04036" || /stun and confuse (an enemy|a minion|the villain)/i.test(en)) {
+    return {
+      kind: "attack",
+      targetScope: "enemy",
+      amount: 0,
+      isAttack,
+      isThwart: false,
+      stunTarget: true,
+      confuseTarget: true,
+      requiresExhaustCardName,
+      note: "Atordeix i Confon l'objectiu",
+    };
+  }
+  if (card.code === "05031") {
+    // Concussive Blow: Confuse an enemy. If paid with [physical], deal 3 damage.
+    const dmg = hasRes("physical") ? 3 : 0;
+    return {
+      kind: "attack",
+      targetScope: "enemy",
+      amount: dmg,
+      isAttack: true,
+      isThwart: false,
+      confuseTarget: true,
+      note: dmg > 0 ? "✊ Confon + 3 dany!" : "Confon l'objectiu (sense ✊)",
+    };
+  }
+  if (card.code === "05015") {
+    // Tackle: Stun an enemy. If paid with [physical], deal 3 damage.
+    const dmg = hasRes("physical") ? 3 : 0;
+    return {
+      kind: "attack",
+      targetScope: "enemy",
+      amount: dmg,
+      isAttack: true,
+      isThwart: false,
+      stunTarget: true,
+      note: dmg > 0 ? "✊ Atordeix + 3 dany!" : "Atordeix l'objectiu (sense ✊)",
+    };
+  }
+  if (card.code === "04007") {
+    // Electric Arrow: Exhaust Hawkeye's Bow -> stun an enemy and deal 3 damage (5 if already stunned)
+    return {
+      kind: "attack",
+      targetScope: "enemy",
+      amount: 3,
+      isAttack: true,
+      isThwart: false,
+      stunTarget: true,
+      requiresExhaustCardName: "Hawkeye's Bow",
+      note: "Fletxa elèctrica: Atordeix + 3 dany (5 si ja Atordit)",
+    };
+  }
+  const stunOnly = en.match(/\bstun (an enemy|a minion|the villain)\b/i);
+  if (stunOnly) {
+    const rawT = stunOnly[1].toLowerCase();
+    return {
+      kind: "attack",
+      targetScope: rawT === "a minion" ? "minion" : rawT === "the villain" ? "villain" : "enemy",
+      amount: 0,
+      isAttack,
+      isThwart: false,
+      stunTarget: true,
+      requiresExhaustCardName,
+      note: "Atordeix l'objectiu",
+    };
+  }
+  const confuseOnly = en.match(/\bconfuse (an enemy|a minion|the villain)\b/i);
+  if (confuseOnly && card.code !== "19031") {
+    const rawT = confuseOnly[1].toLowerCase();
+    return {
+      kind: "attack",
+      targetScope: rawT === "a minion" ? "minion" : rawT === "the villain" ? "villain" : "enemy",
+      amount: 0,
+      isAttack,
+      isThwart: false,
+      confuseTarget: true,
+      requiresExhaustCardName,
+      note: "Confon l'objectiu",
+    };
+  }
+
   // 2. Targeted Threat Removal Event (Thwart)
-  const thwMatch = en.match(/remove (\d+) threat from (a scheme|the main scheme|a side scheme)\b/i);
+  const thwMatch = en.match(
+    /remove (?:a total of )?(\d+) threat from (a scheme|the main scheme|a side scheme|among schemes)\b/i
+  );
   if (thwMatch) {
     let amount = parseInt(thwMatch[1], 10);
     const rawTarget = thwMatch[2].toLowerCase();
@@ -4388,4 +4472,368 @@ export function getEncounterAutoEffect(
   }
 
   return null;
+}
+
+// ============================================================================
+// ONADA C: ALLY & SUPPORT ACTIVE ACTION PARSERS
+// ============================================================================
+
+export interface AllyActiveAction {
+  id: string;
+  label: string;
+  tooltip: string;
+  kind:
+    | "return_to_hand"
+    | "aoe_damage"
+    | "vision_boost"
+    | "ready_self"
+    | "heal_identity"
+    | "heal_self"
+    | "goliath_boost"
+    | "damage_enemy"
+    | "remove_threat"
+    | "draw_card"
+    | "boom_add"
+    | "boom_detonate"
+    | "annabelle_search";
+  amount?: number;
+  selfDamage?: number;
+  requiresExhaust?: boolean;
+  consumesCounter?: boolean;
+  discardsSelf?: boolean;
+  spendResource?: "energy" | "physical" | "mental" | "any";
+  formOnly?: "hero" | "alter_ego";
+  tone: "rose" | "sky" | "amber" | "emerald" | "purple";
+}
+
+export function getAllyActiveActions(card?: CardData): AllyActiveAction[] {
+  if (!card || card.type_code !== "ally") return [];
+  const tip = cleanCardText(card.text || card.real_text || "");
+  const code = card.code;
+  const rName = (card.real_name || "").toLowerCase();
+
+  // Named high-impact Allies (including reprints!)
+  if (code === "01020" || code === "61025") {
+    return [{ id: "hellcat_bounce", label: "↩️ Tornar mà", tooltip: tip, kind: "return_to_hand", tone: "amber" }];
+  }
+  if (code === "01030" || code === "04020") {
+    return [
+      {
+        id: "wm_aoe",
+        label: "💥 1 AoE (-2 PV)",
+        tooltip: tip,
+        kind: "aoe_damage",
+        amount: 1,
+        selfDamage: 2,
+        requiresExhaust: true,
+        tone: "rose",
+      },
+    ];
+  }
+  if (code === "01068") {
+    return [
+      {
+        id: "vision_boost",
+        label: "⚡ +2 INT/ATC",
+        tooltip: tip,
+        kind: "vision_boost",
+        amount: 2,
+        spendResource: "energy",
+        tone: "purple",
+      },
+    ];
+  }
+  if (code === "15002") {
+    return [{ id: "qs_ready", label: "⚡ Preparar (1/fase)", tooltip: tip, kind: "ready_self", tone: "amber" }];
+  }
+  if (code === "21190") {
+    return [
+      {
+        id: "sif_ready",
+        label: "✊ Preparar",
+        tooltip: tip,
+        kind: "ready_self",
+        spendResource: "physical",
+        tone: "amber",
+      },
+    ];
+  }
+  if (code === "19002") {
+    return [
+      {
+        id: "mantis_heal",
+        label: "💚 +3 PV (-1 PV)",
+        tooltip: tip,
+        kind: "heal_identity",
+        amount: 3,
+        selfDamage: 1,
+        requiresExhaust: true,
+        tone: "emerald",
+      },
+    ];
+  }
+  if (code === "09002") {
+    return [
+      {
+        id: "wong_heal",
+        label: "💚 +1 PV Identitat",
+        tooltip: tip,
+        kind: "heal_identity",
+        amount: 1,
+        requiresExhaust: true,
+        tone: "emerald",
+      },
+    ];
+  }
+  if (code === "14013") {
+    return [
+      {
+        id: "warlock_heal",
+        label: "🧠 +2 PV propi",
+        tooltip: tip,
+        kind: "heal_self",
+        amount: 2,
+        spendResource: "mental",
+        tone: "emerald",
+      },
+    ];
+  }
+  if (code === "04013" || code === "23015" || rName === "goliath") {
+    return [
+      {
+        id: "goliath_boost",
+        label: "💪 +4 ATC (descart fi)",
+        tooltip: tip,
+        kind: "goliath_boost",
+        amount: 4,
+        tone: "rose",
+      },
+    ];
+  }
+  if (code === "20011") {
+    return [
+      {
+        id: "jackflag_shot",
+        label: "💥 2 Dany (-1 bala)",
+        tooltip: tip,
+        kind: "damage_enemy",
+        amount: 2,
+        requiresExhaust: true,
+        consumesCounter: true,
+        formOnly: "hero",
+        tone: "rose",
+      },
+    ];
+  }
+  if (code === "43013") {
+    return [
+      { id: "boom_add", label: "💣 +1 Boom", tooltip: tip, kind: "boom_add", requiresExhaust: true, tone: "amber" },
+      { id: "boom_det", label: "💥 Detonar AoE", tooltip: tip, kind: "boom_detonate", discardsSelf: true, tone: "rose" },
+    ];
+  }
+  if (code === "25003") {
+    return [
+      {
+        id: "annabelle_search",
+        label: "🔍 Top 5 Valquíria",
+        tooltip: tip,
+        kind: "annabelle_search",
+        requiresExhaust: true,
+        formOnly: "alter_ego",
+        tone: "sky",
+      },
+    ];
+  }
+  if (code === "59008") {
+    return [
+      {
+        id: "cho_draw",
+        label: "🃏 +1 Carta",
+        tooltip: tip,
+        kind: "draw_card",
+        amount: 1,
+        requiresExhaust: true,
+        tone: "sky",
+      },
+    ];
+  }
+
+  // Generic simple Ally Action parsing
+  const raw = (card.real_text || "").replace(/<\/?(?:b|i|em|strong)>/gi, "");
+  const actM = raw.match(/(Hero Action|Alter-Ego Action|Action)\s*:\s*([^\n]+)/i);
+  if (!actM) return [];
+  const hdr = actM[1].toLowerCase();
+  const body = actM[2].trim();
+  const formOnly = hdr.includes("alter-ego") ? "alter_ego" : hdr.includes("hero") ? "hero" : undefined;
+  const parts = body.split(/→|->/);
+  const pre = parts.length > 1 ? parts[0] : "";
+  const post = parts.length > 1 ? parts[1] : body;
+  const requiresExhaust = /\bexhaust\b/i.test(pre);
+
+  if (/return (?:this ally|this card|[A-Z][\w ]+) to your hand/i.test(post) && !/end of the phase/i.test(post)) {
+    return [{ id: "gen_bounce", label: "↩️ Tornar mà", tooltip: tip, kind: "return_to_hand", requiresExhaust, formOnly, tone: "amber" }];
+  }
+  const drawM = post.match(/draw (\d+) cards?/i);
+  if (drawM && requiresExhaust && !/discard|spend/i.test(pre)) {
+    const amt = parseInt(drawM[1], 10);
+    return [{ id: "gen_draw", label: `🃏 +${amt} Carta`, tooltip: tip, kind: "draw_card", amount: amt, requiresExhaust, formOnly, tone: "sky" }];
+  }
+  const healM = post.match(/heal (\d+) damage from (?:an identity|your identity|a friendly character)/i);
+  if (healM && requiresExhaust && !/spend/i.test(pre)) {
+    const amt = parseInt(healM[1], 10);
+    const selfD = pre.match(/deal (\d+) damage to/i);
+    return [{ id: "gen_heal", label: `💚 +${amt} PV`, tooltip: tip, kind: "heal_identity", amount: amt, selfDamage: selfD ? parseInt(selfD[1], 10) : 0, requiresExhaust, formOnly, tone: "emerald" }];
+  }
+  return [];
+}
+
+export interface SupportActiveAction {
+  id: string;
+  label: string;
+  tooltip: string;
+  kind:
+    | "remove_threat"
+    | "deal_damage"
+    | "heal_friendly"
+    | "heal_and_clear_status"
+    | "beat_cop_move"
+    | "beat_cop_blast"
+    | "ready_ally"
+    | "hall_of_heroes_draw"
+    | "quinjet_deploy"
+    | "ronnie_williams"
+    | "jessica_apt_search"
+    | "agatha_peek"
+    | "fertile_ground"
+    | "project_rebirth"
+    | "safe_house_29"
+    | "conditioning_room"
+    | "aamir_khan"
+    | "sanctum_sanctorum"
+    | "serval_industries"
+    | "citt_ready"
+    | "munitions_load"
+    | "munitions_transfer"
+    | "soul_world_heal"
+    | "defensive_training";
+  amount?: number;
+  requiresExhaust?: boolean;
+  consumesCounter?: number;
+  discardsSelf?: boolean;
+  formOnly?: "hero" | "alter_ego";
+  tone: "rose" | "sky" | "amber" | "emerald" | "purple";
+}
+
+export function getSupportActiveActions(card?: CardData): SupportActiveAction[] {
+  if (!card || card.type_code !== "support") return [];
+  const tip = cleanCardText(card.text || card.real_text || "");
+  const code = card.code;
+  const rName = (card.real_name || "").toLowerCase();
+
+  if (code === "01064" || code === "08016" || code === "27045" || rName === "surveillance team") {
+    return [{ id: "surv_team", label: "📋 -1 Amenaça (-1 ús)", tooltip: tip, kind: "remove_threat", amount: 1, requiresExhaust: true, consumesCounter: 1, tone: "sky" }];
+  }
+  if (code === "01063" || code === "08015" || code === "04048" || rName === "interrogation room") {
+    return [{ id: "interrog_room", label: "📋 -1 Amenaça", tooltip: tip, kind: "remove_threat", amount: 1, requiresExhaust: true, tone: "sky" }];
+  }
+  if (code === "01080" || code === "09018" || rName === "med team") {
+    return [{ id: "med_team", label: "💚 +2 PV amic (-1 ús)", tooltip: tip, kind: "heal_friendly", amount: 2, requiresExhaust: true, consumesCounter: 1, tone: "emerald" }];
+  }
+  if (code === "09019" || code === "56044" || code === "64017" || rName === "the night nurse") {
+    return [{ id: "night_nurse", label: "💚 +1 PV i -1 Estat", tooltip: tip, kind: "heal_and_clear_status", amount: 1, requiresExhaust: true, consumesCounter: 1, tone: "emerald" }];
+  }
+  if (code === "10029" || rName === "beat cop") {
+    return [
+      { id: "beat_move", label: "📋 Moure 1 amenaça aquí", tooltip: tip, kind: "beat_cop_move", amount: 1, requiresExhaust: true, tone: "sky" },
+      { id: "beat_blast", label: "💥 Descartar → Dany=Amenaça", tooltip: tip, kind: "beat_cop_blast", requiresExhaust: true, discardsSelf: true, tone: "rose" },
+    ];
+  }
+  if (code === "23016" || code === "50016" || rName === "command team") {
+    return [{ id: "cmd_team", label: "⚡ Preparar Aliat (-1 ús)", tooltip: tip, kind: "ready_ally", requiresExhaust: true, consumesCounter: 1, tone: "amber" }];
+  }
+  if (code === "06017" || code === "25016" || rName === "hall of heroes") {
+    return [{ id: "hall_heroes", label: "🃏 -3 Glòria → +3 Cartes", tooltip: tip, kind: "hall_of_heroes_draw", amount: 3, requiresExhaust: true, consumesCounter: 3, formOnly: "alter_ego", tone: "amber" }];
+  }
+  if (code === "03019") {
+    return [{ id: "quinjet_play", label: "✈️ Posar Aliat Vengador", tooltip: tip, kind: "quinjet_deploy", discardsSelf: true, tone: "sky" }];
+  }
+  if (code === "29010") {
+    return [{ id: "ronnie_w", label: "💚 +2 PV / ⚡ +1 Progrés", tooltip: tip, kind: "ronnie_williams", requiresExhaust: true, formOnly: "alter_ego", tone: "purple" }];
+  }
+  if (code === "04034") {
+    return [{ id: "jd_apt", label: "🔍 Top 5 carta d'Aspecte", tooltip: tip, kind: "jessica_apt_search", requiresExhaust: true, formOnly: "alter_ego", tone: "sky" }];
+  }
+  if (code === "15007") {
+    return [{ id: "agatha_peek", label: "🔮 Top 3 → 1 a mà", tooltip: tip, kind: "agatha_peek", requiresExhaust: true, formOnly: "alter_ego", tone: "purple" }];
+  }
+  if (code === "16007") {
+    return [{ id: "fertile_g", label: "🌱 +1 Creixement i +1 Carta", tooltip: tip, kind: "fertile_ground", requiresExhaust: true, formOnly: "alter_ego", tone: "emerald" }];
+  }
+  if (code === "20007") {
+    return [{ id: "proj_rebirth", label: "🃏 +1 Carta / 💚 +3 PV", tooltip: tip, kind: "project_rebirth", requiresExhaust: true, formOnly: "alter_ego", tone: "emerald" }];
+  }
+  if (code === "08005") {
+    return [{ id: "safehouse29", label: "♻️ Recuperar Preparació", tooltip: tip, kind: "safe_house_29", requiresExhaust: true, formOnly: "alter_ego", tone: "amber" }];
+  }
+  if (code === "18008") {
+    return [{ id: "cond_room", label: "♻️ Atac/Interv. + 1 PV", tooltip: tip, kind: "conditioning_room", requiresExhaust: true, formOnly: "alter_ego", tone: "emerald" }];
+  }
+  if (code === "05006") {
+    return [{ id: "aamir_k", label: "♻️ Descart→Maço i +1 Carta", tooltip: tip, kind: "aamir_khan", requiresExhaust: true, formOnly: "alter_ego", tone: "sky" }];
+  }
+  if (code === "09008") {
+    return [{ id: "sanctum_s", label: "🔮 Encanteri→Maço i +1 Carta", tooltip: tip, kind: "sanctum_sanctorum", requiresExhaust: true, formOnly: "alter_ego", tone: "purple" }];
+  }
+  if (code === "14007") {
+    return [{ id: "serval_ind", label: "♻️ 2 Mercurio→Maço", tooltip: tip, kind: "serval_industries", requiresExhaust: true, formOnly: "alter_ego", tone: "sky" }];
+  }
+  if (code === "12007") {
+    return [{ id: "army_ants", label: "🐜 1 Dany enemic", tooltip: tip, kind: "deal_damage", amount: 1, requiresExhaust: true, formOnly: "hero", tone: "rose" }];
+  }
+  if (code === "17021") {
+    return [{ id: "citt_r", label: "⚡ 2 rec → Preparar Guardià", tooltip: tip, kind: "citt_ready", requiresExhaust: true, formOnly: "hero", tone: "amber" }];
+  }
+  if (code === "23003") {
+    return [
+      { id: "mun_load", label: "🔫 +2 Munició (AE)", tooltip: tip, kind: "munitions_load", requiresExhaust: true, formOnly: "alter_ego", tone: "amber" },
+      { id: "mun_xfer", label: "🔫 Passar a Máquina (H)", tooltip: tip, kind: "munitions_transfer", requiresExhaust: true, formOnly: "hero", tone: "rose" },
+    ];
+  }
+  if (code === "21033") {
+    return [{ id: "soul_world", label: "💚 Curar TOTS els PV (-1 Ànima)", tooltip: tip, kind: "soul_world_heal", requiresExhaust: true, consumesCounter: 1, formOnly: "alter_ego", tone: "emerald" }];
+  }
+  if (code === "22034") {
+    return [{ id: "def_train", label: "♻️ Esdev. Protecció→Maço", tooltip: tip, kind: "defensive_training", requiresExhaust: true, consumesCounter: 1, formOnly: "alter_ego", tone: "emerald" }];
+  }
+
+  // Generic Support Actions (threat removal, damage, ready ally — skip draw/heal/resource already handled!)
+  const raw = (card.real_text || "").replace(/<\/?(?:b|i|em|strong)>/gi, "");
+  const actM = raw.match(/(Hero Action|Alter-Ego Action|Action)\s*:\s*([^\n]+)/i);
+  if (!actM) return [];
+  const hdr = actM[1].toLowerCase();
+  const body = actM[2].trim();
+  const formOnly = hdr.includes("alter-ego") ? "alter_ego" : hdr.includes("hero") ? "hero" : undefined;
+  const parts = body.split(/→|->/);
+  if (parts.length < 2) return [];
+  const pre = parts[0];
+  const post = parts[1];
+  const requiresExhaust = /\bexhaust\b/i.test(pre);
+  const consumesCounter = /remove (\d+) .*counters?/i.test(pre) ? parseInt(pre.match(/remove (\d+) .*counters?/i)![1], 10) : 0;
+
+  if (!requiresExhaust) return [];
+  const thwM = post.match(/remove (\d+) threat from a scheme/i);
+  if (thwM && !/spend/i.test(pre)) {
+    const amt = parseInt(thwM[1], 10);
+    return [{ id: "gen_sup_thw", label: `📋 -${amt} Amenaça`, tooltip: tip, kind: "remove_threat", amount: amt, requiresExhaust, consumesCounter: consumesCounter || undefined, formOnly, tone: "sky" }];
+  }
+  const dmgM = post.match(/deal (\d+) damage to (?:an enemy|a minion|the villain)/i);
+  if (dmgM && !/spend/i.test(pre)) {
+    const amt = parseInt(dmgM[1], 10);
+    return [{ id: "gen_sup_dmg", label: `💥 ${amt} Dany`, tooltip: tip, kind: "deal_damage", amount: amt, requiresExhaust, consumesCounter: consumesCounter || undefined, formOnly, tone: "rose" }];
+  }
+  if (/ready an ally/i.test(post) && !/spend/i.test(pre)) {
+    return [{ id: "gen_sup_ready", label: "⚡ Preparar Aliat", tooltip: tip, kind: "ready_ally", requiresExhaust, consumesCounter: consumesCounter || undefined, formOnly, tone: "amber" }];
+  }
+
+  return [];
 }
